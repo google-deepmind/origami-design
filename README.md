@@ -8,9 +8,10 @@ Global Flat-Foldability Verification.
 **Studio:**
 [COrigami Studio](https://google-deepmind.github.io/origami-design/) folds and
 unfolds the showcase models below in the browser across 4-act multi-stage
-schedules, exports 1080p folding and 360° turntable videos, and displays their
-crease patterns, packings and stick figures. It also opens the `shaped_3d.fold`
-that `bp-pipeline -o` writes for a design of your own.
+schedules, exports high-resolution (720p–4K) 60 fps folding and 360° turntable
+videos, and displays their crease patterns, packings and stick figures. It also
+opens the `shaped_3d.fold` that `bp-pipeline -o` writes for a design of your
+own.
 
 **Interactive Editor (Python WASM):**
 [COrigami Editor](https://google-deepmind.github.io/origami-design/editor/) is a

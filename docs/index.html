@@ -80,7 +80,8 @@
               <button id="jump-base" type="button" data-jump="" title="Jump to the razor-flat box-pleated base">Base</button>
               <button type="button" data-jump="1">Folded</button>
               <button id="speed" type="button" title="Cycle playback speed">1&times;</button>
-              <button id="quick-video" type="button" title="Record a 1080p folding and 360° rotation video">Record video</button>
+              <select id="quick-video-resolution" class="quick-select" aria-label="Video export resolution" title="Switch video export resolution (720p, 1080p, 1440p, 4K)"></select>
+              <button id="quick-video" type="button" title="Record a high-resolution folding and 360° rotation video">Record video</button>
             </div>
           </div>
           <div class="fold-row">
@@ -146,8 +147,9 @@
         <h2>Folding video</h2>
         <div class="video-controls">
           <select id="video-preset" class="select" aria-label="Video camera and folding choreography"></select>
+          <select id="video-resolution" class="select" aria-label="Video output resolution"></select>
           <label class="chip" title="Overlay model title, active stage badge, and progress bar in the exported video"><input id="video-captions" type="checkbox" checked>Captions</label>
-          <button id="record-video" class="button primary" type="button">Record 1080p</button>
+          <button id="record-video" class="button primary" type="button">Record video</button>
           <a id="download-video" class="button" hidden download>Save last video</a>
         </div>
 

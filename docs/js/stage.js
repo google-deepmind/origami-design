@@ -21,6 +21,7 @@
 
 import {Folder} from './fold.js';
 import {DEFAULT_BASE_COMPLETE_T} from './schedule.js';
+import {beginStageVideoSession, computeStageVideoEnvelope, endStageVideoSession, renderStageVideoFrame} from './stage_video.js';
 
 /** Camera presets as [azimuth, elevation] in degrees from the model's front. */
 const VIEWS = {
@@ -622,52 +623,21 @@ export class Stage {
    * @return {{
    *   flatRadius: number,
    *   foldedRadius: number,
-   *   radiusAt: function(number): number,
+   *   radiusAt: function(number, boolean=): number,
    * }}
    */
   computeVideoEnvelope(staged) {
-    if (!this._folder) {
-      return {flatRadius: 0.75, foldedRadius: 0.5, radiusAt: () => 0.75};
-    }
-    const THREE = this._three;
-    const savedProgress = this._progress;
-    const box = new THREE.Box3();
-    const point = new THREE.Vector3();
-    const pose = new THREE.Quaternion();
-
-    const measureAt = (p) => {
-      const positions = this._folder.positionsAt(p, staged);
-      const ease = this._folder.standupProgress(p, staged);
-      pose.slerpQuaternions(this._flatPose, this._foldedPose, ease);
-      box.makeEmpty();
-      for (let i = 0; i < positions.length; i += 3) {
-        box.expandByPoint(point.fromArray(positions, i).applyQuaternion(pose));
-      }
-      const center = box.getCenter(new THREE.Vector3());
-      let r = 0;
-      for (let i = 0; i < positions.length; i += 3) {
-        point.fromArray(positions, i).applyQuaternion(pose);
-        r = Math.max(r, point.distanceTo(center));
-      }
-      return r;
-    };
-
-    const flatRadius = Math.max(0.25, measureAt(0));
-    let foldedRadius = Math.max(0.2, measureAt(1));
-    for (let k = 6; k <= 15; k++) {
-      foldedRadius = Math.max(foldedRadius, measureAt(k / 15));
-    }
-    this._folder.positionsAt(savedProgress, staged);
-
-    return {
-      flatRadius,
-      foldedRadius,
-      radiusAt(progress) {
-        const u = Math.max(0, Math.min(1, progress));
-        const s = u * u * u * (u * (u * 6 - 15) + 10);
-        return (1 - s) * (flatRadius * 1.1) + s * (foldedRadius * 1.18);
-      },
-    };
+    return computeStageVideoEnvelope(
+        {
+          three: this._three,
+          folder: this._folder,
+          hero: this._hero,
+          flatPose: this._flatPose,
+          foldedPose: this._foldedPose,
+          savedProgress: this._progress,
+          baseCompleteT: this._baseCompleteT,
+        },
+        staged);
   }
 
   /**
@@ -678,12 +648,13 @@ export class Stage {
    */
   beginVideoSession(width, height) {
     this._videoMode = true;
-    this._controls.enabled = false;
-    this._renderer.domElement.parentElement?.classList.add('recording');
-    this._renderer.setPixelRatio(1);
-    this._renderer.setSize(width, height, false);
-    this._camera.aspect = width / height;
-    this._camera.updateProjectionMatrix();
+    beginStageVideoSession({
+      renderer: this._renderer,
+      camera: this._camera,
+      controls: this._controls,
+      width,
+      height,
+    });
   }
 
   /**
@@ -696,29 +667,23 @@ export class Stage {
    *   azimuthDeg: number,
    *   elevationDeg: number,
    *   radius: number,
+   *   verticalOffsetFrac: (number|undefined),
    * }} params
    * @return {{canvas: !HTMLCanvasElement, state: ?Object}}
    */
-  renderVideoFrame({progress, staged, azimuthDeg, elevationDeg, radius}) {
-    const THREE = this._three;
-    const state = this.setFold(progress, staged);
-    const azimuth = THREE.MathUtils.degToRad(azimuthDeg);
-    const elevation = THREE.MathUtils.degToRad(elevationDeg);
-    const halfAngle = THREE.MathUtils.degToRad(FIELD_OF_VIEW / 2);
-    const narrowHalfAngle =
-        Math.atan(Math.tan(halfAngle) * Math.min(1, this._camera.aspect));
-    const distance = Math.max(0.15, radius / Math.sin(narrowHalfAngle));
-    this._camera.position
-        .set(
-            Math.cos(elevation) * Math.sin(azimuth),
-            Math.sin(elevation),
-            Math.cos(elevation) * Math.cos(azimuth))
-        .multiplyScalar(distance)
-        .add(this._controls.target);
-    this._camera.lookAt(this._controls.target);
-    this._renderer.render(this._scene, this._camera);
-    this._placePins();
-    return {canvas: this._renderer.domElement, state};
+  renderVideoFrame(params) {
+    return renderStageVideoFrame(
+        {
+          three: this._three,
+          renderer: this._renderer,
+          scene: this._scene,
+          camera: this._camera,
+          controls: this._controls,
+          fieldOfViewDeg: FIELD_OF_VIEW,
+          setFold: (progress, staged) => this.setFold(progress, staged),
+          placePins: () => this._placePins(),
+        },
+        params);
   }
 
   /**
@@ -728,17 +693,15 @@ export class Stage {
    */
   endVideoSession(savedState) {
     this._videoMode = false;
-    this._controls.enabled = true;
-    this._renderer.domElement.parentElement?.classList.remove('recording');
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this._resize();
-    if (savedState) {
-      this.setFold(savedState.progress, true);
-      this._controls.target.copy(savedState.target);
-      this._camera.position.copy(savedState.position);
-      this._controls.autoRotate = savedState.autoRotate;
-      this._controls.update();
-    }
+    endStageVideoSession(
+        {
+          renderer: this._renderer,
+          camera: this._camera,
+          controls: this._controls,
+          setFold: (progress, staged) => this.setFold(progress, staged),
+          resize: () => this._resize(),
+        },
+        savedState);
   }
 
   /** @param {function()} listener */

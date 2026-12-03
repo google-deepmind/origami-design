@@ -326,10 +326,32 @@ footer {
   gap: 0.3rem;
 }
 
-.milestones button {
+.milestones button,
+.milestones select {
   padding: 0.16rem 0.6rem;
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
+}
+
+.milestones .quick-select {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.16rem 0.5rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.milestones .quick-select:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.milestones .quick-select:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .fold-row,

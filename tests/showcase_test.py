@@ -90,9 +90,19 @@ class ShowcaseTest(parameterized.TestCase):
       self.assertTrue((_DOCS_DIR / url).exists(), url)
 
     self.assertTrue((_DOCS_DIR / 'js' / 'video.js').is_file())
+    self.assertTrue((_DOCS_DIR / 'js' / 'mp4_muxer.js').is_file())
+    self.assertTrue((_DOCS_DIR / 'js' / 'stage_video.js').is_file())
     self.assertIn('id="record-video"', page)
     self.assertIn('id="video-preset"', page)
+    self.assertIn('id="video-resolution"', page)
+    self.assertIn('id="quick-video-resolution"', page)
     self.assertIn('<input id="creases" type="checkbox">', page)
+
+    editor_page = (_DOCS_DIR / 'editor' / 'index.html').read_text(
+        encoding='utf-8'
+    )
+    self.assertIn('id="video-resolution"', editor_page)
+    self.assertIn('id="quick-video-resolution"', editor_page)
 
     for script in list((_DOCS_DIR / 'js').glob('*.js')) + list(
         (_DOCS_DIR / 'js').glob('*.mjs')
@@ -399,8 +409,151 @@ class ShowcaseTest(parameterized.TestCase):
         DEFAULT_STANDUP_START_T,
         buildFoldingSchedule,
       }} from './schedule.js';
-      import {{evaluateVideoTimeline}} from './video.js';
+      import {{
+        DEFAULT_VIDEO_RESOLUTION_ID,
+        VIDEO_RESOLUTIONS,
+        evaluateVideoTimeline,
+        getVideoResolution,
+      }} from './video.js';
+      import {{AvcMp4Muxer}} from './mp4_muxer.js';
+      import {{beginStageVideoSession}} from './stage_video.js';
       import {{Folder, parseFold}} from './fold.js';
+
+      assert.equal(DEFAULT_VIDEO_RESOLUTION_ID, '1080p');
+      assert(VIDEO_RESOLUTIONS.length >= 4);
+      assert.equal(getVideoResolution('720p').width, 1280);
+      assert.equal(getVideoResolution('1080p').width, 1920);
+      assert.equal(getVideoResolution('1440p').width, 2560);
+      assert.equal(getVideoResolution('4k').width, 3840);
+      assert.equal(getVideoResolution('unknown').id, '1080p');
+
+      // Verify fast-start ISO-BMFF MP4 muxing (`ftyp` -> `moov` -> `mdat`),
+      // zero-copy `finalizeParts()`, `moov` sample tables (`stco`, `stsz`,
+      // `stts`, `stss`), and validation errors.
+      const parseBoxes = (bytes, start, end) => {{
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const out = [];
+        let cursor = start;
+        while (cursor + 8 <= end) {{
+          const sz = dv.getUint32(cursor, false);
+          const typ = String.fromCharCode(
+              bytes[cursor + 4], bytes[cursor + 5],
+              bytes[cursor + 6], bytes[cursor + 7]);
+          assert(sz >= 8 && cursor + sz <= end, `invalid box ${{typ}} size ${{sz}}`);
+          out.push({{typ, off: cursor, sz}});
+          cursor += sz;
+        }}
+        assert.equal(cursor, end);
+        return out;
+      }};
+      const childBox = (bytes, parent, typ) => {{
+        const found = parseBoxes(bytes, parent.off + 8, parent.off + parent.sz)
+            .find((b) => b.typ === typ);
+        assert(found, `missing child box ${{typ}} in ${{parent.typ}}`);
+        return found;
+      }};
+
+      const muxer = new AvcMp4Muxer({{width: 1920, height: 1080, fps: 60}});
+      const fakeAvcC = new Uint8Array([
+        0x01, 0x64, 0x00, 0x2a, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x2a,
+        0x01, 0x00, 0x04, 0x68, 0xee, 0x3c, 0x80,
+      ]);
+      const sample0 = new Uint8Array([0x00, 0x00, 0x00, 0x04, 0x65, 0x88, 0x84, 0x01]);
+      const sample1 = new Uint8Array([0x00, 0x00, 0x00, 0x03, 0x41, 0x9a, 0x02]);
+      muxer.addSample(sample0, {{
+        isKey: true,
+        timestampUs: 0,
+        durationUs: 16667,
+        description: fakeAvcC,
+      }});
+      muxer.addSample(sample1, {{
+        isKey: false,
+        timestampUs: 16667,
+        durationUs: 16667,
+      }});
+      const parts = muxer.finalizeParts();
+      assert.equal(parts.length, 5);
+      assert.equal(parts[3], sample0);
+      assert.equal(parts[4], sample1);
+
+      const mp4 = muxer.finalize();
+      const view = new DataView(mp4.buffer, mp4.byteOffset, mp4.byteLength);
+      const boxes = parseBoxes(mp4, 0, mp4.byteLength);
+      assert.deepEqual(boxes.map((b) => b.typ), ['ftyp', 'moov', 'mdat']);
+      const mdatPayloadOffset = boxes[2].off + 8;
+      const mdatPayload = mp4.subarray(mdatPayloadOffset);
+      assert.equal(mdatPayload.byteLength, sample0.byteLength + sample1.byteLength);
+      assert.deepEqual([...mdatPayload.subarray(0, sample0.byteLength)], [...sample0]);
+      assert.deepEqual([...mdatPayload.subarray(sample0.byteLength)], [...sample1]);
+
+      const trak = childBox(mp4, boxes[1], 'trak');
+      const mdia = childBox(mp4, trak, 'mdia');
+      const minf = childBox(mp4, mdia, 'minf');
+      const stbl = childBox(mp4, minf, 'stbl');
+
+      const stco = childBox(mp4, stbl, 'stco');
+      assert.equal(view.getUint32(stco.off + 12, false), 1);
+      assert.equal(view.getUint32(stco.off + 16, false), mdatPayloadOffset);
+
+      const stsz = childBox(mp4, stbl, 'stsz');
+      assert.equal(view.getUint32(stsz.off + 12, false), 0);
+      assert.equal(view.getUint32(stsz.off + 16, false), 2);
+      assert.equal(view.getUint32(stsz.off + 20, false), sample0.byteLength);
+      assert.equal(view.getUint32(stsz.off + 24, false), sample1.byteLength);
+
+      const stts = childBox(mp4, stbl, 'stts');
+      const sttsEntries = view.getUint32(stts.off + 12, false);
+      let sttsSampleCount = 0;
+      for (let i = 0; i < sttsEntries; i++) {{
+        sttsSampleCount += view.getUint32(stts.off + 16 + i * 8, false);
+        assert.equal(view.getUint32(stts.off + 20 + i * 8, false), 1000);
+      }}
+      assert.equal(sttsSampleCount, 2);
+
+      const stss = childBox(mp4, stbl, 'stss');
+      assert.equal(view.getUint32(stss.off + 12, false), 1);
+      assert.equal(view.getUint32(stss.off + 16, false), 1);
+
+      assert.throws(
+          () => new AvcMp4Muxer({{width: 1920, height: 1080, fps: 60}}).finalize(),
+          /zero video samples/i);
+      const missingAvcC = new AvcMp4Muxer({{width: 1920, height: 1080, fps: 60}});
+      missingAvcC.addSample(sample0, {{isKey: true, timestampUs: 0}});
+      assert.throws(() => missingAvcC.finalize(), /avcC/i);
+      assert.throws(
+          () => missingAvcC.addSample(sample1, {{isKey: false, timestampUs: 0}}),
+          /non-increasing/i);
+      assert.throws(
+          () => missingAvcC.addSample(sample1, {{isKey: false, timestampUs: -1}}),
+          /non-increasing/i);
+
+      // Verify `beginStageVideoSession` caps backing buffer to GPU limits while
+      // preserving output aspect ratio.
+      const sized = [];
+      let pixelRatio = 0;
+      const fakeCam = {{aspect: 1, updated: false, updateProjectionMatrix() {{ this.updated = true; }}}};
+      const fakeControls = {{enabled: true}};
+      beginStageVideoSession({{
+        renderer: {{
+          domElement: {{parentElement: {{classList: {{add() {{}}}}}}}},
+          getContext: () => ({{
+            MAX_RENDERBUFFER_SIZE: 1,
+            MAX_TEXTURE_SIZE: 2,
+            getParameter: (p) => (p === 1 ? 2048 : 4096),
+          }}),
+          setPixelRatio: (r) => {{ pixelRatio = r; }},
+          setSize: (w, h, updateStyle) => {{ sized.push([w, h, updateStyle]); }},
+        }},
+        camera: fakeCam,
+        controls: fakeControls,
+        width: 3840,
+        height: 2160,
+      }});
+      assert.equal(fakeControls.enabled, false);
+      assert.equal(pixelRatio, 1);
+      assert.deepEqual(sized, [[2048, 1152, false]]);
+      assert(Math.abs(fakeCam.aspect - 16 / 9) < 1e-9);
+      assert.equal(fakeCam.updated, true);
 
       for (const staged of [true, false]) {{
         const cfg = {{

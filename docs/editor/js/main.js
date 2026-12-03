@@ -24,7 +24,9 @@
 
 import {parseFold, regionTips, strainPercent} from '../../js/fold.js';
 import {DEFAULT_BASE_COMPLETE_T, DEFAULT_SHAPING_START_T, buildFoldingSchedule, unwarpFoldingTime, warpFoldingTime} from '../../js/schedule.js';
-import {VIDEO_PRESETS, pickSupportedVideoFormat, recordFoldingVideo} from '../../js/video.js';
+import {DEFAULT_VIDEO_RESOLUTION_ID, VIDEO_PRESETS, VIDEO_RESOLUTIONS, getVideoResolution, pickSupportedVideoFormat, recordFoldingVideo} from '../../js/video.js';
+
+const VIDEO_RESOLUTION_STORAGE_KEY = 'corigami.videoResolution';
 import {CreasePatternEditor} from './cp_editor.js';
 import {buildFoldFromCpGraph, graphFromModel} from './cp_geometry.js';
 import {creasePatternSvg, drawCreasePattern, drawPacking} from './diagram.js';
@@ -1427,7 +1429,7 @@ function isDarkTheme() {
 }
 
 /**
- * Records or cancels a 1080p folding video.
+ * Records or cancels a high-resolution folding video.
  *
  * @return {!Promise<void>}
  */
@@ -1447,48 +1449,74 @@ async function toggleVideoRecording() {
   const prevFold = shown.fold;
   const prevRotate = byId('rotate').checked;
   const staged = byId('staged').checked && !byId('staged').disabled;
-  const presetId = byId('video-preset').value;
-  const includeCaptions = byId('video-captions').checked;
+  const presetSelect = byId('video-preset');
+  const resolutionSelect = byId('video-resolution');
+  const quickResolutionSelect = byId('quick-video-resolution');
+  const captionsCheck = byId('video-captions');
+  const presetId = presetSelect.value || 'guided';
+  const resolutionId = resolutionSelect?.value ||
+      quickResolutionSelect?.value || DEFAULT_VIDEO_RESOLUTION_ID;
+  const resMeta = getVideoResolution(resolutionId);
+  const includeCaptions = captionsCheck.checked;
+
+  const setVideoControlsDisabled = (disabled) => {
+    presetSelect.disabled = disabled;
+    if (resolutionSelect) resolutionSelect.disabled = disabled;
+    if (quickResolutionSelect) quickResolutionSelect.disabled = disabled;
+    captionsCheck.disabled = disabled;
+  };
+  setVideoControlsDisabled(true);
 
   byId('rotate').checked = false;
   stage.autoRotate = false;
-  recordBtn.textContent = 'Cancel';
-  quickBtn.textContent = 'Cancel';
-  byId('status').textContent = 'Preparing 1080p video capture…';
+  recordBtn.textContent = 'Cancel (0%)';
+  quickBtn.textContent = 'Cancel (0%)';
+  byId('status').textContent =
+      `Preparing ${resMeta.shortLabel} 60 fps video capture…`;
 
   try {
     const result = await recordFoldingVideo({
       stage,
       presetId,
+      resolutionId: resMeta.id,
       staged,
       schedule: shown.schedule,
-      heroCamera: shown.entry?.camera,
       initialFold: prevFold,
       title: shown.entry?.title ?? 'Origami',
       subtitle: shown.entry?.subtitle ?? '',
+      slug: shown.entry?.slug ?? shown.entry?.title ?? 'origami',
       includeCaptions,
-      darkTheme: isDarkTheme(),
+      dark: isDarkTheme(),
       signal: abortController.signal,
-      onProgress: (fraction, sec, totalSec) => {
+      onProgress: (fraction, foldVal, state) => {
         const pct = Math.round(100 * fraction);
         recordBtn.textContent = `Cancel (${pct}%)`;
         quickBtn.textContent = `Cancel (${pct}%)`;
+        shown.fold = foldVal;
+        byId('fold').value = 100 * foldVal;
+        byId('fold-value').textContent = `${Math.round(100 * foldVal)}%`;
+        shown.lastState = state;
+        syncActiveStageHighlight();
+        updateStrainMetric();
         byId('status').textContent =
-            `Recording 1080p video… ${pct}% (${sec.toFixed(1)}s / ${totalSec.toFixed(0)}s)`;
+            `Rendering ${resMeta.shortLabel} 60 fps video… ${pct}%`;
       },
     });
 
-    const slug = shown.entry?.slug ?? 'origami';
-    const filename = `${slug}-${presetId}.${result.extension}`;
-    const url = URL.createObjectURL(result.blob);
-    const saveLink = byId('download-video');
-    if (saveLink.href) URL.revokeObjectURL(saveLink.href);
-    saveLink.href = url;
-    saveLink.download = filename;
-    saveLink.textContent = `Save .${result.extension}`;
-    saveLink.hidden = false;
-    saveLink.click();
-    byId('status').textContent = `Saved 1080p video (${filename}).`;
+    if (result) {
+      const url = URL.createObjectURL(result.blob);
+      const saveLink = byId('download-video');
+      if (saveLink.href) URL.revokeObjectURL(saveLink.href);
+      saveLink.href = url;
+      saveLink.download = result.filename;
+      saveLink.textContent = `Save .${result.ext}`;
+      saveLink.hidden = false;
+      saveLink.click();
+      const mb = (result.blob.size / (1024 * 1024)).toFixed(1);
+      byId('status').textContent = `Exported ${result.filename} (${mb} MB)`;
+    } else {
+      byId('status').textContent = 'Video recording cancelled.';
+    }
   } catch (error) {
     if (error.name === 'AbortError') {
       byId('status').textContent = 'Video recording cancelled.';
@@ -1497,7 +1525,8 @@ async function toggleVideoRecording() {
     }
   } finally {
     shown.recordingAbort = null;
-    recordBtn.textContent = 'Record 1080p';
+    setVideoControlsDisabled(false);
+    recordBtn.textContent = `Record ${resMeta.shortLabel}`;
     quickBtn.textContent = '🎥 Video';
     byId('rotate').checked = prevRotate;
     stage.autoRotate = prevRotate;
@@ -2635,9 +2664,55 @@ async function main() {
   };
   syncPresetTooltip();
   presetSelect.addEventListener('change', syncPresetTooltip);
+  const resolutionSelect = byId('video-resolution');
+  const quickResolutionSelect = byId('quick-video-resolution');
+  let initialResId = DEFAULT_VIDEO_RESOLUTION_ID;
+  try {
+    const savedRes = localStorage.getItem(VIDEO_RESOLUTION_STORAGE_KEY);
+    if (savedRes) initialResId = getVideoResolution(savedRes).id;
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+  if (resolutionSelect) {
+    resolutionSelect.replaceChildren(...VIDEO_RESOLUTIONS.map(
+        (res) => html('option', {value: res.id}, res.label)));
+  }
+  if (quickResolutionSelect) {
+    quickResolutionSelect.replaceChildren(...VIDEO_RESOLUTIONS.map(
+        (res) => html('option', {value: res.id, title: res.label},
+            res.shortLabel)));
+  }
+  const applyResolutionSelection = (resId, persist = false) => {
+    const active = getVideoResolution(resId);
+    if (resolutionSelect) resolutionSelect.value = active.id;
+    if (quickResolutionSelect) {
+      quickResolutionSelect.value = active.id;
+      quickResolutionSelect.title = `Export resolution: ${active.label}`;
+    }
+    if (!shown.recordingAbort) {
+      byId('record-video').textContent = `Record ${active.shortLabel}`;
+      byId('quick-video').title =
+          `Record a ${active.label} folding and 360° rotation video`;
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(VIDEO_RESOLUTION_STORAGE_KEY, active.id);
+      } catch {
+        // Ignore storage write errors.
+      }
+    }
+  };
+  applyResolutionSelection(initialResId);
+  resolutionSelect?.addEventListener(
+      'change', () => applyResolutionSelection(resolutionSelect.value, true));
+  quickResolutionSelect?.addEventListener(
+      'change',
+      () => applyResolutionSelection(quickResolutionSelect.value, true));
   const canRecordVideo = pickSupportedVideoFormat() !== null;
   byId('record-video').disabled = !canRecordVideo;
   byId('quick-video').disabled = !canRecordVideo;
+  if (resolutionSelect) resolutionSelect.disabled = !canRecordVideo;
+  if (quickResolutionSelect) quickResolutionSelect.disabled = !canRecordVideo;
   byId('record-video').addEventListener('click', toggleVideoRecording);
   byId('quick-video').addEventListener('click', toggleVideoRecording);
 

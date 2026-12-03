@@ -136,7 +136,8 @@
               <label class="chip mini-chip"><input id="creases" type="checkbox">Creases</label>
               <label class="chip mini-chip" title="Label the tip of each flap"><input id="show-pins" type="checkbox">Labels</label>
               <label class="chip mini-chip" title="Make the paper translucent"><input id="xray" type="checkbox">X-ray</label>
-              <button id="quick-video" class="mini-btn" type="button" title="Record a 1080p folding and 360° rotation video">🎥 Video</button>
+              <select id="quick-video-resolution" class="mini-select" aria-label="Video export resolution" title="Switch video export resolution (720p, 1080p, 1440p, 4K)"></select>
+              <button id="quick-video" class="mini-btn" type="button" title="Record a high-resolution folding and 360° rotation video">🎥 Video</button>
             </div>
           </div>
         </div>
@@ -158,7 +159,7 @@
           <button type="button" role="tab" data-tab="sticks" aria-selected="false" title="Edit 3D stick-figure skeleton or generate a new origami creature (Key 4)">
             <span class="step-num">4</span>Skeleton
           </button>
-          <button type="button" role="tab" data-tab="export" aria-selected="false" title="Step-by-step folding schedule, 1080p video recording, and local file exports (Key 5)">
+          <button type="button" role="tab" data-tab="export" aria-selected="false" title="Step-by-step folding schedule, high-resolution video recording, and local file exports (Key 5)">
             <span class="step-num">5</span>Stages &amp; Export
           </button>
         </div>
@@ -502,11 +503,12 @@
 
               <div class="export-grid">
                 <div class="export-group">
-                  <h2>1080p Folding Video</h2>
+                  <h2>High-Res Folding Video</h2>
                   <div class="video-controls">
                     <select id="video-preset" class="mini-select" aria-label="Video camera and folding choreography"></select>
+                    <select id="video-resolution" class="mini-select" aria-label="Video output resolution"></select>
                     <label class="chip mini-chip" title="Overlay model title, active stage badge, and progress bar"><input id="video-captions" type="checkbox" checked>Captions</label>
-                    <button id="record-video" class="mini-btn accent-btn" type="button">Record 1080p</button>
+                    <button id="record-video" class="mini-btn accent-btn" type="button">Record video</button>
                     <a id="download-video" class="mini-btn" hidden download>Save video</a>
                   </div>
                 </div>
