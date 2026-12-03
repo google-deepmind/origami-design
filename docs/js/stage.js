@@ -22,6 +22,7 @@
 import {Folder} from './fold.js';
 import {DEFAULT_BASE_COMPLETE_T} from './schedule.js';
 import {beginStageVideoSession, computeStageVideoEnvelope, endStageVideoSession, renderStageVideoFrame} from './stage_video.js';
+import {earClipFace} from './xpbd.js';
 
 /** Camera presets as [azimuth, elevation] in degrees from the model's front. */
 const VIEWS = {
@@ -133,7 +134,8 @@ function buildWashiBumpTexture(THREE) {
 }
 
 /**
- * Triangle vertex indices for the faces of a model, or of one of its regions.
+ * Triangle vertex indices for the faces of a model, or of one of its regions,
+ * using `earClipFace` so triangulation matches `xpbd.js` and `intersections.js`.
  *
  * @param {!Object} THREE Loaded three.js module namespace.
  * @param {!Object} model Parsed model from `fold.js`.
@@ -145,14 +147,34 @@ function triangulate(THREE, model, region = null) {
   const index = [];
   faces.forEach((face, f) => {
     if (region !== null && faceRegions[f] !== region) return;
-    // Faces can be concave, so fan triangulation is not enough.
-    const outline =
-        face.map((v) => new THREE.Vector2(flat[2 * v], flat[2 * v + 1]));
-    for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(outline, [])) {
-      index.push(face[a], face[b], face[c]);
+    for (const [a, b, c] of earClipFace(face, flat)) {
+      index.push(a, b, c);
     }
   });
   return index;
+}
+
+/**
+ * Builds non-indexed triangle-to-vertex and triangle-to-face mappings for
+ * per-face shader depth layering (`aLayerRank`).
+ *
+ * @param {!Object} model Parsed model from `fold.js`.
+ * @return {{triVerts: !Int32Array, triFaces: !Int32Array}}
+ */
+function buildTriFaceMap(model) {
+  const {flat, faces} = model;
+  const verts = [];
+  const fids = [];
+  faces.forEach((face, f) => {
+    for (const [a, b, c] of earClipFace(face, flat)) {
+      verts.push(a, b, c);
+      fids.push(f, f, f);
+    }
+  });
+  return {
+    triVerts: Int32Array.from(verts),
+    triFaces: Int32Array.from(fids),
+  };
 }
 
 /** A three.js scene that shows one `Model` at any stage of folding. */
@@ -242,6 +264,29 @@ export class Stage {
      * @private @const {{value: number}}
      */
     this._reverseBiasUniform = {value: 0};
+    /**
+     * Physical `+z` sheet-stack thickness offset driven by optional per-face
+     * `faceLayerRanks` (`aLayerRank in [-0.5, +0.5]`), resolving coplanar ties
+     * across both top and underside views with zero `(x, y)` distortion.
+     * @private @const {{value: number}}
+     */
+    this._layerOffsetUniform = {value: 0};
+    /** @private @const {!Object} Cached top display color (`THREE.Color`). */
+    this._topColor = new THREE.Color(0x9e3329);
+    /**
+     * @private @const {!Object} Cached bottom reverse color (`THREE.Color`).
+     */
+    this._bottomColor = new THREE.Color(0xf3e7ce);
+    /** @private {?Array<number>} */
+    this._faceLayerRanks = null;
+    /** @private {?Int32Array} */
+    this._triVerts = null;
+    /** @private {?Int32Array} */
+    this._triFaces = null;
+    /** @private {?Object} */
+    this._triPosAttr = null;
+    /** @private {?Object} */
+    this._triRankAttr = null;
 
     /** @private @const {!Object} */
     this._renderer =
@@ -299,32 +344,44 @@ export class Stage {
           polygonOffsetFactor: depthOffset,
           polygonOffsetUnits: depthOffset,
         });
+    const attachLayerShader = (material, includeReverseBias) => {
+      material.customProgramCacheKey = () =>
+          includeReverseBias ? 'paper-layer-reverse' : 'paper-layer-display';
+      material.onBeforeCompile = (shader) => {
+        shader.uniforms.uLayerOffset = this._layerOffsetUniform;
+        if (includeReverseBias) {
+          shader.uniforms.uReverseBias = this._reverseBiasUniform;
+        }
+        const decls = (includeReverseBias ? 'uniform float uReverseBias;\n' : '') +
+            'uniform float uLayerOffset;\nattribute float aLayerRank;\n';
+        const biasLine = includeReverseBias ?
+            'mvPosition.xyz *= 1.0 + uReverseBias;\n' :
+            '';
+        shader.vertexShader = decls +
+            shader.vertexShader.replace(
+                '#include <project_vertex>',
+                `vec3 layeredPos = transformed;
+                 layeredPos.z += uLayerOffset * aLayerRank;
+                 vec4 mvPosition = vec4( layeredPos, 1.0 );
+                 #ifdef USE_INSTANCING
+                   mvPosition = instanceMatrix * mvPosition;
+                 #endif
+                 mvPosition = modelViewMatrix * mvPosition;
+                 ${biasLine}
+                 gl_Position = projectionMatrix * mvPosition;`);
+      };
+    };
     /**
      * The side of the paper the crease pattern is drawn on (reverse).
      * @private @const {!Object}
      */
     this._front =
         new THREE.Mesh(undefined, paperMaterial(THREE.FrontSide, 3, 0.0035));
-    this._front.material.onBeforeCompile = (shader) => {
-      // Shifts reverse-side fragments away along the eye ray by uReverseBias
-      // (up to 0.9% of camera distance). Stopgap: hides warped interior layer
-      // interpenetration, at the cost of suppressing genuine reverse-color
-      // details within 0.9% of camera distance of a colored face.
-      shader.uniforms.uReverseBias = this._reverseBiasUniform;
-      shader.vertexShader = 'uniform float uReverseBias;\n' +
-          shader.vertexShader.replace(
-              '#include <project_vertex>',
-              `vec4 mvPosition = vec4( transformed, 1.0 );
-               #ifdef USE_INSTANCING
-                 mvPosition = instanceMatrix * mvPosition;
-               #endif
-               mvPosition = modelViewMatrix * mvPosition;
-               mvPosition.xyz *= 1.0 + uReverseBias;
-               gl_Position = projectionMatrix * mvPosition;`);
-    };
+    attachLayerShader(this._front.material, true);
     /** @private @const {!Object} */
     this._back =
         new THREE.Mesh(undefined, paperMaterial(THREE.BackSide, 2, 0.0035));
+    attachLayerShader(this._back.material, false);
     this._front.castShadow = true;
     /** @private @const {!Object} */
     this._highlight =
@@ -386,8 +443,7 @@ export class Stage {
     this._positions.setUsage(THREE.DynamicDrawUsage);
     this._uvs = new THREE.BufferAttribute(new Float32Array(model.flat), 2);
 
-    this._setGeometry(this._front, triangulate(THREE, model));
-    this._back.geometry = this._front.geometry;
+    this._setPaperGeometry(model, schedule?.faceLayerRanks ?? null);
     this._setGeometry(
         this._creases,
         model.edges.filter((_, e) => 'MVB'.includes(model.assignments[e]))
@@ -447,6 +503,9 @@ export class Stage {
   setSchedule(schedule) {
     this._baseCompleteT = schedule?.baseCompleteT ?? DEFAULT_BASE_COMPLETE_T;
     this._folder?.setSchedule(schedule);
+    this._updateFaceLayerRankAttribute(schedule?.faceLayerRanks ?? null);
+    this._updateSideColors();
+    this._updateReverseBias();
   }
 
   /**
@@ -462,6 +521,8 @@ export class Stage {
     this._progress = progress;
     const positions = this._folder.positionsAt(progress, staged);
     this._positions.needsUpdate = true;
+    this._syncPaperPositions(positions);
+    this._updateSideColors();
     this._updateReverseBias();
     this._updateActiveCreases(progress);
 
@@ -535,8 +596,10 @@ export class Stage {
    */
   setColors(top, bottom) {
     const THREE = this._three;
-    this._back.material.color.set(top);
-    this._front.material.color.set(bottom);
+    this._topColor.set(top);
+    this._bottomColor.set(bottom);
+    this._back.material.color.copy(this._topColor);
+    this._updateSideColors();
     const {h, s, l} =
         this._back.material.color.getHSL({}, THREE.SRGBColorSpace);
     this._creases.material.color.setHSL(
@@ -718,14 +781,138 @@ export class Stage {
     });
   }
 
+  /**
+   * Keeps the reverse side softly single-hued (Tant / double-tissue shade)
+   * while dense alternating layers collapse in Act I, then smoothly cross-fades
+   * to the catalog's contrasting `bottom` side during 3D Stage-2 shaping.
+   *
+   * @private
+   */
+  _updateSideColors() {
+    if (!this._front || !this._topColor || !this._bottomColor) return;
+    const t = this._folder?.lastState?.warpedT ?? this._progress;
+    const baseT = Math.max(0.05, this._baseCompleteT);
+    const c = Math.max(0, Math.min(1, (t - (baseT + 0.04)) / 0.30));
+    const smooth = c * c * (3 - 2 * c);
+    const duoMix = t <= baseT + 0.04 ? 0.16 : 0.16 + 0.84 * smooth;
+    this._front.material.color.lerpColors(
+        this._topColor, this._bottomColor, duoMix);
+  }
+
   /** @private */
   _updateReverseBias() {
-    if (this._xray || this._progress <= 0.05) {
+    if (this._xray || this._progress <= 0.02) {
       this._reverseBiasUniform.value = 0;
+      this._layerOffsetUniform.value = 0;
       return;
     }
-    const u = Math.max(0, Math.min(1, (this._progress - 0.05) / 0.25));
-    this._reverseBiasUniform.value = 0.009 * u * u * (3 - 2 * u);
+    const ss = (x) => {
+      const c = Math.max(0, Math.min(1, x));
+      return c * c * (3 - 2 * c);
+    };
+    const t = this._folder?.lastState?.warpedT ?? this._progress;
+    const baseT = Math.max(0.05, this._baseCompleteT);
+    this._reverseBiasUniform.value = 0.009 * ss((this._progress - 0.05) / 0.25);
+    if (this._faceLayerRanks) {
+      const sIn = ss((t - 0.03) / 0.18);
+      const sOut = 1 - ss((t - (baseT + 0.04)) / 0.25);
+      this._layerOffsetUniform.value = 0.005 * sIn * sOut;
+    } else {
+      this._layerOffsetUniform.value = 0;
+    }
+  }
+
+  /**
+   * Builds non-indexed triangle geometry for `_front` and `_back` so every
+   * triangle carries its exact un-averaged `aLayerRank` attribute.
+   *
+   * @private
+   * @param {!Object} model
+   * @param {?Array<number>} faceLayerRanks
+   */
+  _setPaperGeometry(model, faceLayerRanks) {
+    const THREE = this._three;
+    const {triVerts, triFaces} = buildTriFaceMap(model);
+    this._triVerts = triVerts;
+    this._triFaces = triFaces;
+    const nTV = triVerts.length;
+
+    const posBuf = new Float32Array(3 * nTV);
+    const uvBuf = new Float32Array(2 * nTV);
+    const rankBuf = new Float32Array(nTV);
+    for (let i = 0; i < nTV; i++) {
+      const v = triVerts[i];
+      uvBuf[2 * i] = model.flat[2 * v];
+      uvBuf[2 * i + 1] = model.flat[2 * v + 1];
+    }
+
+    this._triPosAttr = new THREE.BufferAttribute(posBuf, 3);
+    this._triPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this._triRankAttr = new THREE.BufferAttribute(rankBuf, 1);
+
+    if (this._back.geometry && this._back.geometry !== this._front.geometry) {
+      this._back.geometry.dispose();
+    }
+    this._front.geometry.dispose();
+    const geometry = new THREE.BufferGeometry()
+                         .setAttribute('position', this._triPosAttr)
+                         .setAttribute('uv', new THREE.BufferAttribute(uvBuf, 2))
+                         .setAttribute('aLayerRank', this._triRankAttr);
+    this._front.geometry = geometry;
+    this._back.geometry = geometry;
+    this._updateFaceLayerRankAttribute(faceLayerRanks);
+    this._syncPaperPositions(this._folder.positions);
+  }
+
+  /**
+   * Populates `aLayerRank` from `faceLayerRanks` (normalized to `[-0.5, +0.5]`).
+   *
+   * @private
+   * @param {?Array<number>} faceLayerRanks
+   */
+  _updateFaceLayerRankAttribute(faceLayerRanks) {
+    this._faceLayerRanks =
+        (Array.isArray(faceLayerRanks) && this._model &&
+         faceLayerRanks.length === this._model.faces.length) ?
+        faceLayerRanks :
+        null;
+    if (!this._triRankAttr || !this._triFaces) return;
+    const arr = this._triRankAttr.array;
+    if (!this._faceLayerRanks) {
+      arr.fill(0);
+    } else {
+      let maxRank = 1;
+      for (let f = 0; f < this._faceLayerRanks.length; f++) {
+        if (this._faceLayerRanks[f] > maxRank) {
+          maxRank = this._faceLayerRanks[f];
+        }
+      }
+      const inv = 1 / maxRank;
+      for (let i = 0; i < this._triFaces.length; i++) {
+        arr[i] = (this._faceLayerRanks[this._triFaces[i]] ?? 0) * inv - 0.5;
+      }
+    }
+    this._triRankAttr.needsUpdate = true;
+  }
+
+  /**
+   * Copies shared vertex positions into the non-indexed paper triangle buffer.
+   *
+   * @private
+   * @param {!Float32Array} positions
+   */
+  _syncPaperPositions(positions) {
+    if (!this._triPosAttr || !this._triVerts) return;
+    const dst = this._triPosAttr.array;
+    const verts = this._triVerts;
+    for (let i = 0; i < verts.length; i++) {
+      const v3 = 3 * verts[i];
+      const d3 = 3 * i;
+      dst[d3] = positions[v3];
+      dst[d3 + 1] = positions[v3 + 1];
+      dst[d3 + 2] = positions[v3 + 2];
+    }
+    this._triPosAttr.needsUpdate = true;
   }
 
   /**

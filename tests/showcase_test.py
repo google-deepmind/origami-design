@@ -697,6 +697,9 @@ class ShowcaseTest(parameterized.TestCase):
           assert.equal(
               hydrateSchedule({{...rawSched, shapingHopCosts: [1, 2]}}, model),
               null);
+          assert.equal(
+              hydrateSchedule({{...rawSched, faceLayerRanks: [0, 1]}}, model),
+              null);
           const movedModel = {{...model, flat: Float64Array.from(model.flat)}};
           movedModel.flat[0] += 1e-3;
           assert.equal(hydrateSchedule(rawSched, movedModel), null);

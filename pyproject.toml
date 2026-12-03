@@ -43,6 +43,9 @@ Repository = "https://github.com/google-deepmind/origami-design"
 Studio = "https://google-deepmind.github.io/origami-design/"
 
 [project.optional-dependencies]
+trajectory = [
+    "scipy>=1.11.0",
+]
 dev = [
     "Pillow>=10.0.0",
     "pytest>=7.4.0",

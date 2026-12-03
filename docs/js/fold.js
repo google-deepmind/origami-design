@@ -577,6 +577,12 @@ export function hydrateSchedule(raw, model) {
        raw.shapingHopCosts.length !== nE)) {
     return null;
   }
+  if (raw.faceLayerRanks != null &&
+      (!Array.isArray(raw.faceLayerRanks) ||
+       raw.faceLayerRanks.length !== nF ||
+       !raw.faceLayerRanks.every((r) => Number.isFinite(r)))) {
+    return null;
+  }
   for (const ph of raw.phases) {
     if (!ph || !Array.isArray(ph.edgeIndices) || !Array.isArray(ph.deltas) ||
         ph.edgeIndices.length !== ph.deltas.length) {
@@ -620,6 +626,7 @@ export function hydrateSchedule(raw, model) {
     includesBaseFrame: Boolean(raw.includesBaseFrame),
     act1InteriorKeyframes,
     act1Keyframes: raw.act1Keyframes ?? null,
+    faceLayerRanks: raw.faceLayerRanks ?? null,
     s2TimeMap: raw.s2TimeMap ? Float64Array.from(raw.s2TimeMap) : null,
     shapingHopCosts: raw.shapingHopCosts ?
         Float64Array.from(raw.shapingHopCosts) :
