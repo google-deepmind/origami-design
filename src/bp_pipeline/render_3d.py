@@ -53,10 +53,14 @@ class MeshRegion:
     sticks: Names of the source stick-figure sticks the region realizes, in
       chain order when packing merged several sticks into one limb. Empty for
       `'reserved'` regions.
+    rects: Clipped, coalesced integer-grid rectangles in `PackedCreasePattern`
+      coordinates (`[0, grid_size]^2`) covered by this region in the original
+      packing.
   """
 
   kind: Literal['flap', 'river', 'reserved']
   sticks: tuple[str, ...]
+  rects: tuple[bus.GridRect, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -517,20 +521,37 @@ def _face_regions(
   ] = [('flap', f.stick, (f.rect,)) for f in packed.flaps.values()]
   limbs += [('river', r.stick, r.rects) for r in packed.rivers.values()]
 
-  regions: list[MeshRegion] = []
+  grid_size = packed.grid_size
+  region_entries: list[
+      tuple[Literal['flap', 'river'], tuple[str, ...], list[bus.GridRect]]
+  ] = []
+  region_index: dict[tuple[str, tuple[str, ...]], int] = {}
   rects: list[tuple[bus.GridRect, int]] = []
   for kind, stick, limb_rects in limbs:
-    region = MeshRegion(kind, tuple(merged_from.get(stick, (stick,))))
+    sticks = tuple(merged_from.get(stick, (stick,)))
+    key = (kind, sticks)
+    idx = region_index.get(key)
     # A limb split into mirrored copies is still a single region.
-    if region not in regions:
-      regions.append(region)
-    rects.extend((rect, regions.index(region)) for rect in limb_rects)
-  reserved_idx = len(regions)
-  rects.extend((res.rect, reserved_idx) for res in packed.reservations)
+    if idx is None:
+      idx = len(region_entries)
+      region_index[key] = idx
+      region_entries.append((kind, sticks, []))
+    for rect in limb_rects:
+      rects.append((rect, idx))
+      clipped = rect.clipped(grid_size)
+      if clipped.width > 0 and clipped.height > 0:
+        region_entries[idx][2].append(clipped)
+
+  reserved_idx = len(region_entries)
+  reserved_rects: list[bus.GridRect] = []
+  for res in packed.reservations:
+    rects.append((res.rect, reserved_idx))
+    clipped = res.rect.clipped(grid_size)
+    if clipped.width > 0 and clipped.height > 0:
+      reserved_rects.append(clipped)
   if not rects:
     return (), ()
 
-  grid_size = packed.grid_size
   faces_region: list[int | None] = []
   for face in faces:
     x = (sum(vertices_2d[v][0] for v in face) / len(face) + 0.5) * grid_size
@@ -546,8 +567,18 @@ def _face_regions(
             None,
         )
     )
+  regions: list[MeshRegion] = [
+      MeshRegion(kind, sticks, bus.coalesce_grid_rects(r_rects))
+      for kind, sticks, r_rects in region_entries
+  ]
+  # Omit the `'reserved'` region when no face centroid lands inside it (e.g.,
+  # `packed.reservations` whose flanking hinges stayed flat during solving) so
+  # `file_bp:regions` has no orphan empty region chips. The omitted cells remain
+  # uncovered in `rects` (rendered as blank paper fill in `drawPacking`).
   if packed.reservations and reserved_idx in faces_region:
-    regions.append(MeshRegion('reserved', ()))
+    regions.append(
+        MeshRegion('reserved', (), bus.coalesce_grid_rects(reserved_rects))
+    )
   return (tuple(regions), tuple(faces_region)) if regions else ((), ())
 
 
@@ -806,8 +837,15 @@ def mesh_to_fold_dict(mesh: FoldedMesh3D, title: str) -> dict[str, Any]:
       Present when `mesh.grid_size is not None`.
     - `file_bp:regions` (`list[dict[str, Any]]`): packed flaps, rivers, and
       reserved regions, each `{'kind': 'flap' | 'river' | 'reserved', 'sticks':
-      list[str]}` in chain order (empty `sticks` for `'reserved'`). Present
-      when `mesh.regions` is non-empty.
+      list[str], 'rects': list[list[int]]}` (`sticks` in chain order, empty for
+      `'reserved'`; `rects` omitted when unavailable). Each entry of `rects` is
+      `[x, y, width, height]` on the integer box-pleating grid
+      `[0, gridSize]^2` aligned with the rotated 2D `creasePattern` frame
+      (mapping `[x, y]` to `[x / gridSize, y / gridSize]` in `vertices_coords`).
+      When `packed.reservations` contains no face centroids (for instance when
+      flanking hinges stayed flat), the `'reserved'` entry is omitted so
+      `file_bp:regions` carries no zero-face regions, leaving those grid cells
+      uncovered by `rects`. Present when `mesh.regions` is non-empty.
     - `faces_bp:region` (`list[int | None]`): parallel to `faces_vertices`;
       index into `file_bp:regions` for the region containing each face centroid,
       or `None`. Present whenever `file_bp:regions` is present.
@@ -859,10 +897,25 @@ def mesh_to_fold_dict(mesh: FoldedMesh3D, title: str) -> dict[str, Any]:
   if mesh.grid_size is not None:
     fold['file_bp:gridSize'] = mesh.grid_size
   if mesh.regions:
-    fold['file_bp:regions'] = [
-        {'kind': region.kind, 'sticks': list(region.sticks)}
-        for region in mesh.regions
-    ]
+    regions_out: list[dict[str, Any]] = []
+    for region in mesh.regions:
+      entry: dict[str, Any] = {
+          'kind': region.kind,
+          'sticks': list(region.sticks),
+      }
+      if mesh.grid_size is not None and region.rects:
+        g = mesh.grid_size
+        entry['rects'] = [
+            [
+                g - rect.x - rect.width,
+                g - rect.y - rect.height,
+                rect.width,
+                rect.height,
+            ]
+            for rect in region.rects
+        ]
+      regions_out.append(entry)
+    fold['file_bp:regions'] = regions_out
     fold['faces_bp:region'] = list(mesh.faces_region)
   if mesh.edges_shaping:
     fold['edges_bp:shaping'] = list(mesh.edges_shaping)

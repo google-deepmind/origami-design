@@ -154,10 +154,28 @@ class ShowcaseTest(parameterized.TestCase):
     regions = fold['file_bp:regions']
     faces_region = fold['faces_bp:region']
 
-    self.assertGreater(fold['file_bp:gridSize'], 0)
+    grid_size = fold['file_bp:gridSize']
+    self.assertGreater(grid_size, 0)
     region_sticks = set()
+    covered = np.zeros((grid_size, grid_size), dtype=int)
     for region in regions:
       region_sticks.update(region['sticks'])
+      self.assertIn('rects', region)
+      self.assertNotEmpty(region['rects'])
+      for rect in region['rects']:
+        self.assertLen(rect, 4)
+        rx, ry, rw, rh = rect
+        self.assertTrue(
+            all(isinstance(v, int) and not isinstance(v, bool) for v in rect)
+        )
+        self.assertGreaterEqual(rx, 0)
+        self.assertGreaterEqual(ry, 0)
+        self.assertGreater(rw, 0)
+        self.assertGreater(rh, 0)
+        self.assertLessEqual(rx + rw, grid_size)
+        self.assertLessEqual(ry + rh, grid_size)
+        covered[ry : ry + rh, rx : rx + rw] += 1
+    np.testing.assert_array_equal(covered, 1)
     self.assertContainsSubset(
         region_sticks,
         {stick.name for stick in stick_figure.children},
@@ -166,7 +184,19 @@ class ShowcaseTest(parameterized.TestCase):
         {region['kind'] for region in regions}, {'flap', 'river', 'reserved'}
     )
     self.assertLen(faces_region, len(fold['faces_vertices']))
-    self.assertContainsSubset(set(faces_region) - {None}, range(len(regions)))
+    self.assertNotIn(None, faces_region)
+    self.assertContainsSubset(set(faces_region), range(len(regions)))
+    flat_coords, _ = fold_checks.frames(fold)
+    for face, r_idx in zip(fold['faces_vertices'], faces_region):
+      cx, cy = flat_coords[face].mean(axis=0) * grid_size
+      self.assertTrue(
+          any(
+              rx - 1e-3 <= cx <= rx + rw + 1e-3
+              and ry - 1e-3 <= cy <= ry + rh + 1e-3
+              for rx, ry, rw, rh in regions[r_idx]['rects']
+          ),
+          f'{entry["slug"]}: centroid ({cx}, {cy}) outside region {r_idx}',
+      )
     self.assertLen(fold['edges_bp:shaping'], len(fold['edges_vertices']))
     if entry['slug'] in _MODELS_WITH_BASE_FOLD_ANGLE:
       self.assertIn('edges_bp:baseFoldAngle', fold)
@@ -257,6 +287,102 @@ class ShowcaseTest(parameterized.TestCase):
     )
     self.assertEqual(
         completed.returncode, 0, msg=completed.stderr or completed.stdout
+    )
+
+  def test_packing_diagram_draws_original_rects_under_node(self):
+    models_dir_str = str(_MODELS_DIR.resolve())
+    self._run_node_script(
+        'check_packing_svg.mjs',
+        f"""
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import assert from 'node:assert/strict';
+      import {{parseFold}} from './fold.js';
+      import {{drawCreasePattern, drawPacking}} from './diagram.js';
+
+      const makeEl = (tag) => ({{
+        tag,
+        attrs: {{}},
+        dataset: {{}},
+        children: [],
+        textContent: '',
+        setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+        append(...kids) {{ this.children.push(...kids); }},
+        replaceChildren(...kids) {{ this.children = [...kids]; }},
+      }});
+      globalThis.document = {{
+        createElementNS(_ns, tag) {{ return makeEl(tag); }},
+      }};
+
+      const modelsDir = {json.dumps(models_dir_str)};
+      const catalog = JSON.parse(
+          fs.readFileSync(path.join(modelsDir, 'catalog.json'), 'utf8'));
+      for (const entry of catalog) {{
+        const foldJson = JSON.parse(fs.readFileSync(
+            path.join(modelsDir, entry.slug, 'shaped_3d.fold'), 'utf8'));
+        const model = parseFold(foldJson);
+        const svg = makeEl('svg');
+        drawPacking(svg, model, 0);
+        const sheet = svg.children[0];
+        const fillPaths = sheet.children.filter(
+            (c) => c.tag === 'path' && c.attrs.fill);
+        assert.equal(fillPaths.length, model.regions.length, entry.slug);
+        assert.equal(fillPaths[0].attrs.fill, '#fcd34d', entry.slug);
+        for (const p of fillPaths) {{
+          assert(
+              !/L/.test(p.attrs.d),
+              `${{entry.slug}} region path uses polygon L commands instead of rects`);
+        }}
+        const strokePaths = sheet.children.filter(
+            (c) => c.tag === 'path' && c.attrs.stroke === '#111827');
+        assert.equal(strokePaths.length, 1, entry.slug);
+        assert(
+            !/L/.test(strokePaths[0].attrs.d),
+            `${{entry.slug}} packing outline has non-orthogonal segments`);
+
+        const cpSvg = makeEl('svg');
+        drawCreasePattern(cpSvg, model, {{highlight: 0}});
+        const hi = cpSvg.children[0].children.find(
+            (c) => c.attrs.fill === '#fcd34d');
+        assert(hi && !/L/.test(hi.attrs.d), `${{entry.slug}} cp highlight`);
+      }}
+
+      // Verify internal shared seam cancellation inside a multi-rect L-shaped
+      // region and preservation of shared boundaries between distinct regions.
+      const synth = {{
+        flat: Float64Array.from([0, 0, 1, 0, 1, 1, 0, 1]),
+        faces: [[0, 1, 2, 3]],
+        edges: [[0, 1], [1, 2], [2, 3], [3, 0]],
+        assignments: ['B', 'B', 'B', 'B'],
+        gridSize: 4,
+        regions: [
+          {{kind: 'river', sticks: ['r'], rects: [[0, 0, 4, 2], [0, 2, 2, 2]]}},
+          {{kind: 'flap', sticks: ['f'], rects: [[2, 2, 2, 2]]}},
+        ],
+        faceRegions: [0],
+      }};
+      const synthSvg = makeEl('svg');
+      drawPacking(synthSvg, synth);
+      const outlineD = synthSvg.children[0].children.find(
+          (c) => c.attrs.stroke === '#111827').attrs.d;
+      // Internal seam at y=2 on x=[0, 2] between the two river rects cancels,
+      // leaving only the flap-river boundary y=2 on x=[2, 4] and x=2 on y=[2, 4].
+      assert(outlineD.includes('M0.5 0.5H1'), outlineD);
+      assert(!outlineD.includes('M0 0.5H0.5'), outlineD);
+      assert(!outlineD.includes('M0 0.5H1'), outlineD);
+      assert(outlineD.includes('M0.5 0.5V1'), outlineD);
+
+      // Legacy `.fold` without `rects` still falls back to face polygons.
+      const legacy = {{
+        ...synth,
+        regions: [{{kind: 'flap', sticks: ['f']}}],
+      }};
+      const legacySvg = makeEl('svg');
+      drawPacking(legacySvg, legacy);
+      const legacyFill = legacySvg.children[0].children.find(
+          (c) => c.attrs.fill === '#ead9b5');
+      assert(legacyFill && legacyFill.attrs.d.includes('L'));
+      """,
     )
 
   def test_video_timeline_and_live_schedule_under_node(self):

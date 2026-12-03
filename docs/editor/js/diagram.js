@@ -20,7 +20,10 @@
  * files and stay correct when serialized to a standalone `.svg`.
  */
 
+import {addRectOutline, appendPackingOutlines, hasPackingRects, rectsPath, rectsPathData, sheetBounds} from '../../js/diagram.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
+let nextPackingClipId = 0;
 
 /** Stroke per FOLD edge assignment; anything else is drawn as a flat crease. */
 const CREASE_STROKES = {
@@ -272,7 +275,23 @@ export function drawCreasePattern(
     for (const face of rFaces) {
       for (const v of face) selectedVerts.add(v);
     }
-    sheet.append(facesPath(model, rFaces, HIGHLIGHT_FILL));
+    const bounds = sheetBounds(model.flat);
+    const rectParts = [];
+    const fallbackFaces = [];
+    model.regions.forEach((region, r) => {
+      if (!isHighlighted(highlight, r)) return;
+      if (hasPackingRects(region, model.gridSize)) {
+        rectParts.push(...region.rects);
+      } else {
+        fallbackFaces.push(...regionFaces(model, r));
+      }
+    });
+    if (rectParts.length > 0) {
+      sheet.append(rectsPath(rectParts, bounds, model.gridSize, HIGHLIGHT_FILL));
+    }
+    if (fallbackFaces.length > 0) {
+      sheet.append(facesPath(model, fallbackFaces, HIGHLIGHT_FILL));
+    }
   }
 
   const hasSelection = selectedVerts.size > 0;
@@ -372,6 +391,156 @@ export function creasePatternSvg(model) {
 }
 
 /**
+ * Formats the SVG hover tooltip label for a sub-flap entry.
+ *
+ * @param {!Object} sf
+ * @return {string}
+ */
+function subFlapTitle(sf) {
+  return sf.stickCount > 1 ?
+      `${sf.label} (${sf.stickIndex + 1}/${sf.stickCount} of ${sf.chainSticks.join(' → ')})` :
+      sf.label;
+}
+
+/**
+ * Appends `<title>` text to `element`.
+ *
+ * @param {!SVGElement} element
+ * @param {string} text
+ */
+function appendTitle(element, text) {
+  const title = svgElement('title');
+  title.textContent = text;
+  element.append(title);
+}
+
+/**
+ * Renders one packed region into `sheet` during editor `subFlaps` mode,
+ * returning `'rects'` or `'faces'` to report which outline layer was fed.
+ *
+ * @param {!Object} ctx Shared rendering state for a single `drawPacking` call.
+ * @param {!Object} region Entry from `model.regions`.
+ * @param {number} r Region index.
+ * @param {!Array<!Object>} sfs Sub-flaps belonging to region `r`.
+ * @return {string} `'rects'` if rendered from `region.rects`, else `'faces'`.
+ */
+function appendSubFlapRegion(ctx, region, r, sfs) {
+  const {sheet, model, bounds, highlight, horiz, vert, faceOutlines,
+         fallbackDividers, ensureDefs, clipPrefix} = ctx;
+  const useRects = hasPackingRects(region, model.gridSize);
+
+  if (region.kind === 'reserved') {
+    if (useRects) {
+      const area = rectsPath(
+          region.rects, bounds, model.gridSize, REGION_FILLS.reserved);
+      appendTitle(area, 'Reserved');
+      sheet.append(area);
+      addRectOutline(region.rects, horiz, vert);
+      return 'rects';
+    }
+    const rFaces = regionFaces(model, r);
+    if (rFaces.length > 0) {
+      const area = facesPath(model, rFaces, REGION_FILLS.reserved);
+      appendTitle(area, 'Reserved');
+      sheet.append(area);
+    }
+    faceOutlines.push(...outlineEdges(rFaces));
+    return 'faces';
+  }
+
+  if (!useRects) {
+    for (const sf of sfs) {
+      const faces = sf.faceIndices
+          .map((fi) => model.faces[fi]).filter(Boolean);
+      if (!faces.length) continue;
+      const fill = isHighlighted(highlight, sf.id) ?
+          HIGHLIGHT_FILL :
+          REGION_FILLS[sf.kind] ?? PAPER_FILL;
+      const area = facesPath(model, faces, fill);
+      area.dataset.subflap = sf.id;
+      appendTitle(area, subFlapTitle(sf));
+      sheet.append(area);
+      if (sf.stickCount > 1) {
+        fallbackDividers.push(...outlineEdges(faces));
+      }
+    }
+    faceOutlines.push(...outlineEdges(regionFaces(model, r)));
+    return 'faces';
+  }
+
+  addRectOutline(region.rects, horiz, vert);
+  const baseFill = REGION_FILLS[region.kind] ?? PAPER_FILL;
+  if (sfs.length === 0) {
+    const area = rectsPath(region.rects, bounds, model.gridSize, baseFill);
+    appendTitle(
+        area,
+        region.sticks?.length ?
+            region.sticks.map((s) => s.replaceAll('_', ' ')).join(' → ') :
+            region.kind);
+    sheet.append(area);
+    return 'rects';
+  }
+  if (sfs.length === 1) {
+    const sf = sfs[0];
+    const fill = isHighlighted(highlight, sf.id) ?
+        HIGHLIGHT_FILL :
+        REGION_FILLS[sf.kind] ?? PAPER_FILL;
+    const area = rectsPath(region.rects, bounds, model.gridSize, fill);
+    area.dataset.subflap = sf.id;
+    appendTitle(area, subFlapTitle(sf));
+    sheet.append(area);
+    return 'rects';
+  }
+
+  // Multi-stick merged chain: paint the exact packing rectangle underneath and
+  // clip sub-flap hit/highlight overlays plus dashed internal chain dividers to
+  // the region box with a per-call unique `clipPath` id.
+  const allHighlighted = sfs.every((sf) => isHighlighted(highlight, sf.id));
+  const base = rectsPath(
+      region.rects, bounds, model.gridSize,
+      allHighlighted ? HIGHLIGHT_FILL : baseFill);
+  base.dataset.subflap = sfs[0].id;
+  sheet.append(base);
+  const clipId = `${clipPrefix}-${r}`;
+  const clip = svgElement('clipPath', {id: clipId});
+  clip.append(svgElement('path', {
+    d: rectsPathData(region.rects, bounds, model.gridSize),
+  }));
+  ensureDefs().append(clip);
+  const group = svgElement('g', {'clip-path': `url(#${clipId})`});
+  const seenEdges = new Set();
+  const dividers = [];
+  for (const sf of sfs) {
+    const faces = sf.faceIndices
+        .map((fi) => model.faces[fi]).filter(Boolean);
+    if (!faces.length) continue;
+    const fill = (!allHighlighted && isHighlighted(highlight, sf.id)) ?
+        HIGHLIGHT_FILL :
+        'transparent';
+    const hit = facesPath(model, faces, fill);
+    hit.dataset.subflap = sf.id;
+    appendTitle(hit, subFlapTitle(sf));
+    group.append(hit);
+    for (const [u, v] of outlineEdges(faces)) {
+      const key = u < v ? `${u} ${v}` : `${v} ${u}`;
+      if (seenEdges.has(key)) {
+        dividers.push([u, v]);
+      } else {
+        seenEdges.add(key);
+      }
+    }
+  }
+  if (dividers.length > 0) {
+    const dashed = edgesPath(model, dividers, '#64748b', 0.75, 0.55);
+    dashed.setAttribute('stroke-dasharray', '3 3');
+    dashed.setAttribute('pointer-events', 'none');
+    group.append(dashed);
+  }
+  sheet.append(group);
+  return 'rects';
+}
+
+/**
  * Draws how a model's flaps and rivers tile the sheet, replacing the content
  * of `svg`.
  *
@@ -383,59 +552,77 @@ export function creasePatternSvg(model) {
 export function drawPacking(
     svg, model, highlight = null, {subFlaps = null} = {}) {
   const sheet = startSheet(svg, model);
-  const outlines = model.edges.filter((_, e) => model.assignments[e] === 'B');
-  const subDividers = [];
+  const bounds = sheetBounds(model.flat);
+  const horiz = new Map();
+  const vert = new Map();
+  const faceOutlines = [];
+  let drewRects = false;
+  let drewFaces = false;
 
   if (subFlaps && subFlaps.length > 0) {
+    const subByRegion = new Map();
     for (const sf of subFlaps) {
-      const faces = sf.faceIndices.map((fi) => model.faces[fi]).filter(Boolean);
-      if (!faces.length) continue;
-      const fill = isHighlighted(highlight, sf.id) ?
-          HIGHLIGHT_FILL :
-          REGION_FILLS[sf.kind] ?? PAPER_FILL;
-      const area = facesPath(model, faces, fill);
-      area.dataset.subflap = sf.id;
-      const title = svgElement('title');
-      title.textContent = sf.stickCount > 1 ?
-          `${sf.label} (${sf.stickIndex + 1}/${sf.stickCount} of ${sf.chainSticks.join(' → ')})` :
-          sf.label;
-      area.append(title);
-      sheet.append(area);
-      if (sf.stickCount > 1) {
-        subDividers.push(...outlineEdges(faces));
+      let list = subByRegion.get(sf.regionIdx);
+      if (!list) {
+        list = [];
+        subByRegion.set(sf.regionIdx, list);
       }
+      list.push(sf);
     }
+    let defs = null;
+    const ctx = {
+      sheet,
+      model,
+      bounds,
+      highlight,
+      horiz,
+      vert,
+      faceOutlines,
+      fallbackDividers: [],
+      clipPrefix: `bp-pack-clip-${++nextPackingClipId}`,
+      ensureDefs: () => {
+        if (!defs) {
+          defs = svgElement('defs');
+          sheet.append(defs);
+        }
+        return defs;
+      },
+    };
     model.regions.forEach((region, r) => {
-      const rFaces = regionFaces(model, r);
-      if (region.kind === 'reserved' && rFaces.length > 0) {
-        const area = facesPath(model, rFaces, REGION_FILLS.reserved);
-        const title = svgElement('title');
-        title.textContent = 'Reserved';
-        area.append(title);
-        sheet.append(area);
-      }
-      outlines.push(...outlineEdges(rFaces));
+      const layer = appendSubFlapRegion(ctx, region, r, subByRegion.get(r) ?? []);
+      if (layer === 'rects') drewRects = true;
+      else drewFaces = true;
     });
-    if (subDividers.length > 0) {
-      const dashed = edgesPath(model, subDividers, '#64748b', 0.75, 0.55);
+    if (ctx.fallbackDividers.length > 0) {
+      const dashed = edgesPath(
+          model, ctx.fallbackDividers, '#64748b', 0.75, 0.55);
       dashed.setAttribute('stroke-dasharray', '3 3');
       sheet.append(dashed);
     }
   } else {
     model.regions.forEach((region, r) => {
-      const faces = regionFaces(model, r);
       const fill = (region.kind !== 'reserved' && isHighlighted(highlight, r)) ?
           HIGHLIGHT_FILL :
           REGION_FILLS[region.kind] ?? PAPER_FILL;
-      const area = facesPath(model, faces, fill);
+      let area;
+      if (hasPackingRects(region, model.gridSize)) {
+        area = rectsPath(region.rects, bounds, model.gridSize, fill);
+        addRectOutline(region.rects, horiz, vert);
+        drewRects = true;
+      } else {
+        const faces = regionFaces(model, r);
+        area = facesPath(model, faces, fill);
+        faceOutlines.push(...outlineEdges(faces));
+        drewFaces = true;
+      }
       if (region.kind !== 'reserved') {
         area.dataset.region = r;
       }
       sheet.append(area);
-      outlines.push(...outlineEdges(faces));
     });
   }
-  sheet.append(edgesPath(model, outlines, CREASE_STROKES.B, 1));
+  appendPackingOutlines(
+      sheet, model, bounds, horiz, vert, faceOutlines, drewRects, drewFaces);
 }
 
 /**

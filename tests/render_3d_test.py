@@ -73,6 +73,38 @@ class MeshToFoldDictTest(absltest.TestCase):
     # and none of them is left without faces.
     self.assertCountEqual(set(faces_region), range(len(regions)))
 
+    grid_size = self.fold['file_bp:gridSize']
+    flat, _ = fold_checks.frames(self.fold)
+    covered = np.zeros((grid_size, grid_size), dtype=int)
+    for region in regions:
+      self.assertIn('rects', region)
+      self.assertNotEmpty(region['rects'])
+      for rect in region['rects']:
+        self.assertLen(rect, 4)
+        rx, ry, rw, rh = rect
+        self.assertTrue(
+            all(isinstance(v, int) and not isinstance(v, bool) for v in rect)
+        )
+        self.assertGreaterEqual(rx, 0)
+        self.assertGreaterEqual(ry, 0)
+        self.assertGreater(rw, 0)
+        self.assertGreater(rh, 0)
+        self.assertLessEqual(rx + rw, grid_size)
+        self.assertLessEqual(ry + rh, grid_size)
+        covered[ry : ry + rh, rx : rx + rw] += 1
+    np.testing.assert_array_equal(covered, 1)
+
+    for face, r_idx in zip(self.fold['faces_vertices'], faces_region):
+      cx, cy = flat[face].mean(axis=0) * grid_size
+      self.assertTrue(
+          any(
+              rx - 1e-3 <= cx <= rx + rw + 1e-3
+              and ry - 1e-3 <= cy <= ry + rh + 1e-3
+              for rx, ry, rw, rh in regions[r_idx]['rects']
+          ),
+          f'Face centroid ({cx}, {cy}) outside region {r_idx} rects',
+      )
+
   def test_shaping_marks_folded_creases_that_the_solved_base_lacks(self):
     shaping = np.asarray(self.fold['edges_bp:shaping'])
     base_angles = np.asarray(self.fold['edges_bp:baseFoldAngle'])
@@ -299,10 +331,19 @@ class MeshToFoldDictTest(absltest.TestCase):
     self.assertNotIn(None, faces_region)
     self.assertCountEqual(set(faces_region), range(len(regions)))
     for region in regions:
+      self.assertNotEmpty(region.get('rects'))
       if region['kind'] == 'reserved':
         self.assertEmpty(region['sticks'])
+    grid_size = fold['file_bp:gridSize']
+    covered = np.zeros((grid_size, grid_size), dtype=int)
+    for region in regions:
+      for rx, ry, rw, rh in region['rects']:
+        covered[ry : ry + rh, rx : rx + rw] += 1
+    np.testing.assert_array_equal(covered, 1)
 
-    # When flanking hinges stay flat, no empty reserved region is emitted.
+    # When flanking hinges stay flat, no empty reserved region is emitted, so
+    # the remaining region rects are disjoint and leave only the dropped
+    # reserved strip uncovered.
     solved_flat = bp.solve_best(packed)
     fold_flat = bp.build_folded_mesh_3d(solved_flat).to_fold_dict('human')
     self.assertNotIn(None, fold_flat['faces_bp:region'])
@@ -310,6 +351,19 @@ class MeshToFoldDictTest(absltest.TestCase):
         set(fold_flat['faces_bp:region']),
         range(len(fold_flat['file_bp:regions'])),
     )
+    self.assertNotIn(
+        'reserved', {r['kind'] for r in fold_flat['file_bp:regions']}
+    )
+    covered_flat = np.zeros((grid_size, grid_size), dtype=int)
+    for region in fold_flat['file_bp:regions']:
+      self.assertNotEmpty(region.get('rects'))
+      for rx, ry, rw, rh in region['rects']:
+        covered_flat[ry : ry + rh, rx : rx + rw] += 1
+    self.assertTrue(np.all(covered_flat <= 1))
+    reserved_cells = sum(
+        r.rect.width * r.rect.height for r in packed.reservations
+    )
+    self.assertEqual(int((covered_flat == 0).sum()), reserved_cells)
 
 
 def _total_length(fold, edge_mask):

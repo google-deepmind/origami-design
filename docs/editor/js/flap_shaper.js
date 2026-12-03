@@ -692,8 +692,13 @@ function unpackFoldMesh(foldDict) {
     return area2 < 0 ? [...f].reverse() : [...f];
   });
   const faceRegions = [...(flatFrame['faces_bp:region'] ?? faces.map(() => null))];
-  const regions = (flatFrame['file_bp:regions'] ?? []).map(
-      (r) => ({kind: r.kind, sticks: [...(r.sticks ?? [])]}));
+  const regions = (flatFrame['file_bp:regions'] ?? []).map((r) => {
+    const out = {kind: r.kind, sticks: [...(r.sticks ?? [])]};
+    if (Array.isArray(r.rects)) {
+      out.rects = r.rects.map((rect) => [...rect]);
+    }
+    return out;
+  });
   const edges = flatFrame.edges_vertices.map(([u, v]) => [u, v]);
   const assignments = [...(flatFrame.edges_assignment ?? edges.map(() => 'U'))];
   const foldAngles = [...(flatFrame.edges_foldAngle ?? assignments.map(

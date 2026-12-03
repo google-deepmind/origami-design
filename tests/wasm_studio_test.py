@@ -1166,6 +1166,26 @@ assert bp.import_bps(bps_doc).packed is not None
       assert.equal(reservedPaths[0].dataset.subflap, undefined);
       assert.equal(reservedPaths[0].dataset.region, undefined);
 
+      // Also verify orthogonal `rects` outlines in editor `drawPacking` (both
+      // with and without `subFlaps`) and `rects` preservation in `applyFlapShaping`.
+      const eaglePackSvg = makeFakeEl('svg');
+      drawPacking(eaglePackSvg, eagle, null, {{subFlaps: eagleCat.subFlaps}});
+      const eagleStroke = eaglePackSvg.children[0].children.find(
+          (c) => c.attrs.stroke === '#111827');
+      assert(eagleStroke && !/L/.test(eagleStroke.attrs.d));
+      const eaglePackSvg2 = makeFakeEl('svg');
+      drawPacking(eaglePackSvg2, eagle, null, {{subFlaps: eagleCat.subFlaps}});
+      const clipIds1 = eaglePackSvg.children[0].children
+          .find((c) => c.tag === 'defs').children.map((c) => c.attrs.id);
+      const clipIds2 = eaglePackSvg2.children[0].children
+          .find((c) => c.tag === 'defs').children.map((c) => c.attrs.id);
+      assert(clipIds1.length > 0 && clipIds1[0] !== clipIds2[0]);
+      const eaglePlainSvg = makeFakeEl('svg');
+      drawPacking(eaglePlainSvg, eagle, 0);
+      const eaglePlainHi = eaglePlainSvg.children[0].children.find(
+          (c) => c.attrs.fill === '#fcd34d');
+      assert(eaglePlainHi && !/L/.test(eaglePlainHi.attrs.d));
+
       const shapedWing = applyFlapShaping(rawEagle, {{
         region: wingLIdx,
         mirror: true,
@@ -1175,6 +1195,9 @@ assert bp.import_bps(bps_doc).packed is not None
         depth: 0.12,
         bothSides: true,
       }});
+      assert.deepEqual(
+          shapedWing.foldDict['file_bp:regions'][wingLIdx].rects,
+          rawEagle['file_bp:regions'][wingLIdx].rects);
       const shapedWingModel = parseFold(shapedWing.foldDict);
       const shapedEagleCat = buildSubFlapCatalog(shapedWingModel, sf);
       const talonSub = shapedEagleCat.subFlaps.find(

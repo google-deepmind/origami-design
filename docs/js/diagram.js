@@ -54,6 +54,24 @@ function svgElement(name, attributes = {}) {
 }
 
 /**
+ * Bounding box of the model's flat sheet.
+ *
+ * @param {!Float64Array} flat Flat x, y coordinates per vertex.
+ * @return {{minX: number, minY: number, maxX: number, maxY: number,
+ *     width: number, height: number}}
+ */
+export function sheetBounds(flat) {
+  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < flat.length; i += 2) {
+    minX = Math.min(minX, flat[i]);
+    maxX = Math.max(maxX, flat[i]);
+    minY = Math.min(minY, flat[i + 1]);
+    maxY = Math.max(maxY, flat[i + 1]);
+  }
+  return {minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY};
+}
+
+/**
  * Starts a drawing of a model's flat sheet, replacing the content of `svg`.
  *
  * FOLD frames have y pointing up, so the drawing flips the y axis of SVG.
@@ -64,15 +82,7 @@ function svgElement(name, attributes = {}) {
  *     frame, holding the blank paper.
  */
 function startSheet(svg, {flat}) {
-  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < flat.length; i += 2) {
-    minX = Math.min(minX, flat[i]);
-    maxX = Math.max(maxX, flat[i]);
-    minY = Math.min(minY, flat[i + 1]);
-    maxY = Math.max(maxY, flat[i + 1]);
-  }
-  const width = maxX - minX;
-  const height = maxY - minY;
+  const {minX, minY, maxY, width, height} = sheetBounds(flat);
   const margin = 0.01 * Math.max(width, height);
   const viewBox =
       [minX - margin, -maxY - margin, width + 2 * margin, height + 2 * margin];
@@ -83,6 +93,229 @@ function startSheet(svg, {flat}) {
       svgElement('rect', {x: minX, y: minY, width, height, fill: PAPER_FILL}));
   svg.replaceChildren(sheet);
   return sheet;
+}
+
+/**
+ * Returns whether `region` carries original integer-grid packing rectangles.
+ *
+ * @param {?Object} region Entry from `model.regions`.
+ * @param {?number} gridSize `model.gridSize`.
+ * @return {boolean}
+ */
+export function hasPackingRects(region, gridSize) {
+  return Boolean(
+      gridSize && gridSize > 0 && Array.isArray(region?.rects) &&
+      region.rects.length > 0);
+}
+
+/**
+ * Builds the SVG path `d` string for integer-grid rectangles `[x, y, w, h]`.
+ *
+ * @param {!Array<!Array<number>>} rects `[x, y, width, height]` grid boxes.
+ * @param {{minX: number, minY: number, width: number, height: number}} bounds
+ * @param {number} gridSize
+ * @return {string}
+ */
+export function rectsPathData(rects, {minX, minY, width, height}, gridSize) {
+  const sx = width / gridSize;
+  const sy = height / gridSize;
+  const parts = [];
+  for (const [rx, ry, rw, rh] of rects) {
+    if (rw <= 0 || rh <= 0) continue;
+    const x = minX + rx * sx;
+    const y = minY + ry * sy;
+    parts.push(`M${x} ${y}h${rw * sx}v${rh * sy}h${-rw * sx}Z`);
+  }
+  return parts.join('');
+}
+
+/**
+ * A filled path covering a region's original integer-grid packing rectangles.
+ *
+ * @param {!Array<!Array<number>>} rects `[x, y, width, height]` grid boxes.
+ * @param {{minX: number, minY: number, width: number, height: number}} bounds
+ * @param {number} gridSize
+ * @param {string} fill
+ * @return {!SVGPathElement}
+ */
+export function rectsPath(rects, bounds, gridSize, fill) {
+  return svgElement('path', {
+    d: rectsPathData(rects, bounds, gridSize),
+    fill,
+    'shape-rendering': 'crispEdges',
+  });
+}
+
+/**
+ * Symmetric difference (XOR) of 1D intervals `[a, b]`: even overlaps cancel and
+ * abutting odd segments merge into single maximal intervals.
+ *
+ * @param {!Array<!Array<number>>} intervals
+ * @return {!Array<!Array<number>>}
+ */
+function xorIntervals(intervals) {
+  const events = [];
+  for (const [a, b] of intervals) {
+    if (a < b) events.push(a, b);
+  }
+  events.sort((a, b) => a - b);
+  const out = [];
+  let inside = false;
+  for (let i = 0; i < events.length;) {
+    const pos = events[i];
+    let count = 0;
+    while (i < events.length && events[i] === pos) {
+      count++;
+      i++;
+    }
+    if (count % 2 === 1) {
+      inside = !inside;
+      if (inside) {
+        out.push([pos, pos]);
+      } else {
+        out[out.length - 1][1] = pos;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Merges overlapping or abutting 1D intervals `[a, b]` into a disjoint union.
+ *
+ * @param {!Array<!Array<number>>} intervals
+ * @return {!Array<!Array<number>>}
+ */
+function unionIntervals(intervals) {
+  if (!intervals.length) return [];
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out = [[sorted[0][0], sorted[0][1]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const [a, b] = sorted[i];
+    const last = out[out.length - 1];
+    if (a <= last[1]) {
+      last[1] = Math.max(last[1], b);
+    } else {
+      out.push([a, b]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Appends an interval `[a, b]` to `map.get(key)`.
+ *
+ * @param {!Map<number, !Array<!Array<number>>>} map
+ * @param {number} key
+ * @param {number} a
+ * @param {number} b
+ */
+function pushInterval(map, key, a, b) {
+  if (a >= b) return;
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push([a, b]);
+}
+
+/**
+ * Collects the exterior axis-aligned boundary segments of a region composed of
+ * disjoint integer-grid rectangles (canceling internal shared edges) into
+ * `horiz` (`y -> [x0, x1]`) and `vert` (`x -> [y0, y1]`).
+ *
+ * @param {!Array<!Array<number>>} rects `[x, y, width, height]` grid boxes.
+ * @param {!Map<number, !Array<!Array<number>>>} horiz
+ * @param {!Map<number, !Array<!Array<number>>>} vert
+ */
+export function addRectOutline(rects, horiz, vert) {
+  const localH = new Map();
+  const localV = new Map();
+  for (const [rx, ry, rw, rh] of rects) {
+    if (rw <= 0 || rh <= 0) continue;
+    pushInterval(localH, ry, rx, rx + rw);
+    pushInterval(localH, ry + rh, rx, rx + rw);
+    pushInterval(localV, rx, ry, ry + rh);
+    pushInterval(localV, rx + rw, ry, ry + rh);
+  }
+  for (const [y, list] of localH) {
+    for (const [x0, x1] of xorIntervals(list)) pushInterval(horiz, y, x0, x1);
+  }
+  for (const [x, list] of localV) {
+    for (const [y0, y1] of xorIntervals(list)) pushInterval(vert, x, y0, y1);
+  }
+}
+
+/**
+ * A stroked SVG `<path>` for the deduplicated union of axis-aligned grid
+ * boundary segments.
+ *
+ * @param {!Map<number, !Array<!Array<number>>>} horiz `y -> [[x0, x1], ...]`.
+ * @param {!Map<number, !Array<!Array<number>>>} vert `x -> [[y0, y1], ...]`.
+ * @param {{minX: number, minY: number, width: number, height: number}} bounds
+ * @param {number} gridSize
+ * @param {string} stroke
+ * @param {number} strokeWidth Line width in screen pixels.
+ * @return {!SVGPathElement}
+ */
+function gridOutlinesPath(horiz, vert, {minX, minY, width, height},
+    gridSize, stroke, strokeWidth) {
+  const sx = width / gridSize;
+  const sy = height / gridSize;
+  const parts = [];
+  for (const [y, list] of horiz) {
+    const syVal = minY + y * sy;
+    for (const [x0, x1] of unionIntervals(list)) {
+      parts.push(`M${minX + x0 * sx} ${syVal}H${minX + x1 * sx}`);
+    }
+  }
+  for (const [x, list] of vert) {
+    const sxVal = minX + x * sx;
+    for (const [y0, y1] of unionIntervals(list)) {
+      parts.push(`M${sxVal} ${minY + y0 * sy}V${minY + y1 * sy}`);
+    }
+  }
+  return svgElement('path', {
+    d: parts.join(''),
+    stroke,
+    'stroke-width': strokeWidth,
+    'vector-effect': 'non-scaling-stroke',
+    'pointer-events': 'none',
+  });
+}
+
+/**
+ * Appends the crisp exterior outline strokes for a packing diagram, combining
+ * grid-rect boundary segments (with outer border) and any fallback face edges.
+ *
+ * @param {!SVGGElement} sheet
+ * @param {!Object} model Parsed model from `fold.js`.
+ * @param {{minX: number, minY: number, width: number, height: number}} bounds
+ * @param {!Map<number, !Array<!Array<number>>>} horiz
+ * @param {!Map<number, !Array<!Array<number>>>} vert
+ * @param {!Array<!Array<number>>} faceOutlines Fallback mesh edge pairs.
+ * @param {boolean} drewRects Whether any region rendered via grid `rects`.
+ * @param {boolean} drewFaces Whether any region fell back to mesh faces.
+ */
+export function appendPackingOutlines(
+    sheet, model, bounds, horiz, vert, faceOutlines, drewRects, drewFaces) {
+  if (drewRects) {
+    const g = model.gridSize;
+    pushInterval(horiz, 0, 0, g);
+    pushInterval(horiz, g, 0, g);
+    pushInterval(vert, 0, 0, g);
+    pushInterval(vert, g, 0, g);
+    sheet.append(
+        gridOutlinesPath(horiz, vert, bounds, g, CREASE_STROKES.B, 1));
+  }
+  if (!drewRects) {
+    const border = model.edges.filter((_, e) => model.assignments[e] === 'B');
+    sheet.append(edgesPath(
+        model, [...border, ...faceOutlines], CREASE_STROKES.B, 1));
+  } else if (drewFaces) {
+    sheet.append(edgesPath(model, faceOutlines, CREASE_STROKES.B, 1));
+  }
 }
 
 /**
@@ -179,8 +412,15 @@ export function drawCreasePattern(
      foldedEdges = null} = {}) {
   const sheet = startSheet(svg, model);
   if (highlight !== null) {
-    sheet.append(
-        facesPath(model, regionFaces(model, highlight), HIGHLIGHT_FILL));
+    const region = model.regions[highlight];
+    if (hasPackingRects(region, model.gridSize)) {
+      sheet.append(rectsPath(
+          region.rects, sheetBounds(model.flat), model.gridSize,
+          HIGHLIGHT_FILL));
+    } else {
+      sheet.append(
+          facesPath(model, regionFaces(model, highlight), HIGHLIGHT_FILL));
+    }
   }
 
   const showLiveStage = !baseOnly && activeEdges && activeEdges.size > 0;
@@ -256,17 +496,37 @@ export function creasePatternSvg(model) {
  */
 export function drawPacking(svg, model, highlight = null) {
   const sheet = startSheet(svg, model);
-  const outlines = model.edges.filter((_, e) => model.assignments[e] === 'B');
+  const bounds = sheetBounds(model.flat);
+  const horiz = new Map();
+  const vert = new Map();
+  const faceOutlines = [];
+  let drewRects = false;
+  let drewFaces = false;
   model.regions.forEach((region, r) => {
-    const faces = regionFaces(model, r);
     const fill = r === highlight ? HIGHLIGHT_FILL :
                                    REGION_FILLS[region.kind] ?? PAPER_FILL;
-    const area = facesPath(model, faces, fill);
+    let area;
+    if (hasPackingRects(region, model.gridSize)) {
+      area = rectsPath(region.rects, bounds, model.gridSize, fill);
+      addRectOutline(region.rects, horiz, vert);
+      drewRects = true;
+    } else {
+      const faces = regionFaces(model, r);
+      area = facesPath(model, faces, fill);
+      faceOutlines.push(...outlineEdges(faces));
+      drewFaces = true;
+    }
     area.dataset.region = r;
+    const label = region.sticks?.length ?
+        `${region.kind}: ${region.sticks.map((s) => s.replaceAll('_', ' ')).join(' + ')}` :
+        region.kind;
+    const title = svgElement('title');
+    title.textContent = label;
+    area.append(title);
     sheet.append(area);
-    outlines.push(...outlineEdges(faces));
   });
-  sheet.append(edgesPath(model, outlines, CREASE_STROKES.B, 1));
+  appendPackingOutlines(
+      sheet, model, bounds, horiz, vert, faceOutlines, drewRects, drewFaces);
 }
 
 /**

@@ -46,8 +46,14 @@ import {earClipFace} from './xpbd.js';
  *     degrees (`edges_bp:baseFoldAngle`, or derived from `edges_bp:shaping`).
  * @property {?Array<boolean>} shaping `edges_bp:shaping`: whether each crease
  *     was added by shaping rather than being part of the solved base.
- * @property {!Array<{kind: string, sticks: !Array<string>}>} regions
- *     `file_bp:regions`: the packed flaps, rivers, and reserved strips.
+ * @property {!Array<{
+ *   kind: string,
+ *   sticks: !Array<string>,
+ *   rects: (!Array<!Array<number>>|undefined)
+ * }>} regions
+ *     `file_bp:regions`: the packed flaps, rivers, and reserved strips, with
+ *     optional coalesced `[x, y, width, height]` integer-grid rectangles
+ *     aligned with `flat`.
  * @property {!Array<?number>} faceRegions `faces_bp:region`: index into
  *     `regions` per face, or null.
  * @property {?number} gridSize `file_bp:gridSize`.
