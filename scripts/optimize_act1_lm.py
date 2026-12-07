@@ -35,15 +35,18 @@ vertices via an exact sparse barycentric matrix `L_lift`):
      the zero-strain folding nullspace.
   3. Implicit-Euler viscous manifold flow across bistable energy saddles, with
      selectable fold-ordering schedules (`rev_unif`, `rev_mf`, `rev_nest`,
-     `fwd_unif`, `fwd_nest`).
-  4. Dihedral tail unfolding (`unfold_tail_exact`) with `wrap_pi` angle
-     unwrapping and adaptive saddle-relief bar relaxation, driving remaining
-     dihedral angles toward `< 0.25 deg`. When a near-flat fold stalls
-     (`stall >= 8` and `mean_deg < 35`), it falls back to a bounded `0.72/0.28`
-     Kabsch-aligned nudge toward the flat sheet immediately followed by a
-     bar-projection LM solve (`w_bar = 600.0`).
+     `rev_rad`, `rev_cin`, `rev_symx`, `rev_flap`, `rev_ls`, `fwd_unif`,
+     `fwd_nest`, `fwd_mf`, `fwd_rad`, `fwd_cin`, `fwd_symx`, `fwd_flap`,
+     `fwd_ls`, and bidirectional `bidir_<base>` stitching a crisp forward
+     `flat3 -> P_mid` opening onto the ply-ordered `rev_<base>` second half).
+  4. Dihedral tail unfolding (`unfold_tail_exact`) / closing (`fold_tail_exact`)
+     with `wrap_pi` angle unwrapping and adaptive saddle-relief bar relaxation,
+     driving remaining dihedral angles toward `< 0.25 deg`. When a near-flat
+     fold stalls, it falls back to a bounded Kabsch-aligned nudge immediately
+     followed by a bar-projection LM solve (`w_bar = 640.0`).
   5. Coupled bar polish, rigid manifold midpoint bisection, and `C^2`-smooth
-     `SO(3)` tabletop grounding (`pca` or `left_half`, `det = +1`, zero strain).
+     `SO(3)` tabletop grounding (`pca`, `left_half`, or `kabsch`, `det = +1`,
+     zero strain).
   6. Monotone DP detour pruning (`prune_backtracks`) removing isolated
      `A -> B -> A` bistable frame bounces, smooth arc-length re-timing,
      4-phase Act-I progress rewriting (`build_act1_phases`), and letter-free
@@ -66,6 +69,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import dataclasses
 import json
 import math
@@ -98,8 +102,9 @@ class SolverConfig:
     gamma_rev_min: Lower clamp on viscous inertia during reverse steps.
     gamma_rev_max: Upper clamp on viscous inertia after saddle subdivision.
     saddle_step_trigger: Per-vertex displacement triggering viscous substeps.
-    stall_blend_alpha: Flat-sheet Kabsch blend factor (`0..1`) used only if
-      pure-dihedral tail unfolding stalls near flat (`mean_deg < 35`).
+    stall_blend_alpha: Initial flat-sheet Kabsch blend factor (`0..1`) when
+      tail unfolding stalls (`(stall >= 7 and mean_d < 45)` or `(stall >= 12
+      and mean_d < 65)`), escalating by `+0.15` per escape up to `0.75`.
     step_cap: Per-iteration vertex displacement clamp inside `lm_solve`.
   """
 
@@ -167,12 +172,13 @@ SHOWCASE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     'wyrmlord-dragon': {
-        'strategy': 'rev_unif',
-        'grounding': 'left_half',
-        'max_k': 94,
+        'strategy': 'bidir_mf',
+        'grounding': 'kabsch',
+        'max_k': 105,
         'head_shift': 0.0,
+        'nest_spread': 0.0,
         'prune_ratio': 0.45,
-        'retime_power': 0.0,
+        'retime_power': 0.72,
         'max_end_err_deg': 15.0,
         'labels': (
             'Arch Swept Wing Sheet',
@@ -197,12 +203,13 @@ SHOWCASE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     'emperor-scorpion': {
-        'strategy': 'rev_nest',
-        'grounding': 'pca',
-        'max_k': 69,
+        'strategy': 'bidir_symx',
+        'grounding': 'kabsch',
+        'max_k': 95,
         'head_shift': 0.0,
+        'nest_spread': 0.20,
         'prune_ratio': 0.45,
-        'retime_power': 0.0,
+        'retime_power': 0.72,
         'max_end_err_deg': 15.0,
         'labels': (
             'Curve Broad Carapace Sheet',
@@ -242,12 +249,13 @@ SHOWCASE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     'indian-peacock': {
-        'strategy': 'rev_nest',
-        'grounding': 'pca',
+        'strategy': 'bidir_unif',
+        'grounding': 'kabsch',
         'max_k': 131,
         'head_shift': 0.0,
-        'prune_ratio': 0.50,
-        'retime_power': 0.0,
+        'nest_spread': 0.0,
+        'prune_ratio': 0.45,
+        'retime_power': 0.72,
         'max_end_err_deg': 15.0,
         'labels': (
             'Arch Broad Canopy & Fan',
@@ -257,13 +265,14 @@ SHOWCASE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     'crested-hoopoe': {
-        'strategy': 'rev_nest',
-        'grounding': 'left_half',
-        'max_k': 61,
+        'strategy': 'bidir_ls',
+        'grounding': 'kabsch',
+        'max_k': 79,
         'head_shift': 0.0,
+        'nest_spread': 0.20,
         'prune_ratio': 0.45,
-        'retime_power': 0.0,
-        'max_end_err_deg': 90.0,
+        'retime_power': 0.72,
+        'max_end_err_deg': 28.0,
         'labels': (
             'Arch Wing & Crest Sheet',
             'Gather Radial Plume Pleats',
@@ -272,13 +281,14 @@ SHOWCASE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     'castor-and-pollux': {
-        'strategy': 'rev_unif',
+        'strategy': 'bidir_nest',
         'grounding': 'pca',
-        'max_k': 131,
+        'max_k': 171,
         'head_shift': 0.0,
-        'prune_ratio': 0.45,
-        'retime_power': 0.0,
-        'max_end_err_deg': 15.0,
+        'nest_spread': 0.24,
+        'prune_ratio': 0.50,
+        'retime_power': 0.72,
+        'max_end_err_deg': 25.0,
         'labels': (
             'Unfurl Dual Figure Sheet',
             'Gather Twin Body Pleats',
@@ -302,13 +312,14 @@ SHOWCASE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     'bounding-red-kangaroo': {
-        'strategy': 'rev_unif',
-        'grounding': 'left_half',
+        'strategy': 'bidir_ls',
+        'grounding': 'kabsch',
         'max_k': 101,
         'head_shift': 0.0,
-        'prune_ratio': 0.55,
+        'nest_spread': 0.22,
+        'prune_ratio': 0.50,
         'retime_power': 0.75,
-        'max_end_err_deg': 95.0,
+        'max_end_err_deg': 15.0,
         'labels': (
             'Curve Broad Sheet',
             'Fold Hind-Leg & Tail Pleats',
@@ -317,13 +328,14 @@ SHOWCASE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     'southern-white-rhino': {
-        'strategy': 'rev_nest',
-        'grounding': 'left_half',
+        'strategy': 'bidir_unif',
+        'grounding': 'pca',
         'max_k': 95,
         'head_shift': 0.0,
-        'prune_ratio': 0.55,
+        'nest_spread': 0.0,
+        'prune_ratio': 0.45,
         'retime_power': 0.75,
-        'max_end_err_deg': 135.0,
+        'max_end_err_deg': 15.0,
         'labels': (
             'Ease Heavy Plate Margins',
             'Gather Body & Horn Pleats',
@@ -910,7 +922,7 @@ def _merge_flat_regions(
     emap: dict[tuple[int, int], int],
     bfa_f: np.ndarray,
     fo_f: np.ndarray,
-) -> tuple[list[list[int]], np.ndarray, np.ndarray]:
+) -> tuple[list[list[int]], np.ndarray, np.ndarray, list[list[int]]]:
   """Unions coplanar shaping faces across flat creases into region rings."""
   n_ff = len(faces_f)
   ccw_faces: list[list[int]] = []
@@ -979,7 +991,7 @@ def _merge_flat_regions(
         else:
           d_ed[(a, b)] = True
     comp_polys.append(_extract_outer_ring(d_ed, flat_f))
-  return comp_polys, comp_fo, o2c
+  return comp_polys, comp_fo, o2c, comps
 
 
 def _simplify_collinear_vertices(
@@ -1079,7 +1091,7 @@ def _build_base_bars_and_hinges(
             blens.append(seg_len)
         eadj.setdefault(k, []).append((p, q, opp, ci))
 
-  hv_l, hang_l, hb_l, hnest_l, hdir_l, hlen_l = [], [], [], [], [], []
+  hv_l, hang_l, hb_l, hnest_l, hdir_l, hlen_l, hc_l = [], [], [], [], [], [], []
   skipped = 0
   for (u, v), lst in eadj.items():
     if len(lst) != 2:
@@ -1111,6 +1123,7 @@ def _build_base_bars_and_hinges(
       hnest_l.append(0.0)
       hdir_l.append(0)
       hlen_l.append(lf)
+      hc_l.append((c1, c2))
     else:
       ang = bea.get(
           (min(used_old[u], used_old[v]), max(used_old[u], used_old[v])), 0.0
@@ -1131,6 +1144,7 @@ def _build_base_bars_and_hinges(
           else (2 if dx < 1e-5 else (3 if abs(dx - dy) < 1e-3 else 4))
       )
       hlen_l.append(lf)
+      hc_l.append((c1, c2))
   return {
       'bpairs': bpairs,
       'blens': blens,
@@ -1142,6 +1156,7 @@ def _build_base_bars_and_hinges(
       'hnest_l': hnest_l,
       'hdir_l': hdir_l,
       'hlen_l': hlen_l,
+      'hc_l': hc_l,
       'skipped': skipped,
   }
 
@@ -1236,7 +1251,7 @@ def extract_base_only(data: dict[str, Any]) -> dict[str, Any]:
     has_exact_fo = False
 
   emap = {(min(u, v), max(u, v)): ei for ei, (u, v) in enumerate(edges_f)}
-  comp_polys, comp_fo, o2c = _merge_flat_regions(
+  comp_polys, comp_fo, o2c, comps = _merge_flat_regions(
       flat_f, pos_base_f, faces_f, emap, bfa_f, fo_f
   )
   simple, bea = _simplify_collinear_vertices(comp_polys, flat_f, emap, bfa_f)
@@ -1292,8 +1307,45 @@ def extract_base_only(data: dict[str, Any]) -> dict[str, Any]:
     nest_cut = 1.0
   else:
     nest_cut = float(np.median(h_nest[h_is_b])) * 1.5
-  h_minor = h_is_b & ((h_dir == 1) | (h_dir == 2)) & (h_nest > nest_cut)
   n_b, n_h = len(bl), len(hv)
+  h_minor = h_is_b & ((h_dir == 1) | (h_dir == 2)) & (h_nest > nest_cut)
+  # Region classification per base hinge (`intra_flap`, `ls_pocket`) when
+  # `facesRegion` / `regions` metadata is provided from `shaped_3d.fold`.
+  faces_region = data.get('facesRegion')
+  regions_meta = data.get('regions') or []
+  n_c = len(comps)
+  comp_regs: list[set[int]] = [set() for _ in range(n_c)]
+  comp_kinds: list[set[str]] = [set() for _ in range(n_c)]
+  if isinstance(faces_region, list) and len(faces_region) == n_ff:
+    for ci, fl in enumerate(comps):
+      for f_orig in fl:
+        raw_r = faces_region[f_orig]
+        if raw_r is None:
+          continue
+        reg_i = int(raw_r)
+        comp_regs[ci].add(reg_i)
+        if 0 <= reg_i < len(regions_meta):
+          comp_kinds[ci].add(str(regions_meta[reg_i].get('kind', '')))
+  hc_arr = bh['hc_l']
+  h_intra_flap = np.zeros(n_h, dtype=bool)
+  h_ls_pocket = np.zeros(n_h, dtype=bool)
+  for hi, (c1, c2) in enumerate(hc_arr):
+    if not h_is_b[hi]:
+      continue
+    ks1, ks2 = comp_kinds[c1], comp_kinds[c2]
+    is_f1, is_f2 = ('flap' in ks1), ('flap' in ks2)
+    shared_reg = bool(comp_regs[c1] & comp_regs[c2])
+    if 'reserved' in ks1 or 'reserved' in ks2:
+      h_ls_pocket[hi] = True
+    if (
+        (is_f1 and is_f2 and (shared_reg or h_nest[hi] <= 3.0))
+        or ((is_f1 or is_f2) and h_nest[hi] <= 1.5)
+    ):
+      h_intra_flap[hi] = True
+  if not np.any(h_intra_flap):
+    h_intra_flap = h_is_b & (h_nest <= 2.0)
+  if not np.any(h_ls_pocket):
+    h_ls_pocket = h_is_b & (h_dir >= 3) & (h_nest <= 5.0)
   b_rows = np.repeat(np.arange(n_b, dtype=np.int32), 6)
   b_cols = np.empty(n_b * 6, dtype=np.int32)
   b_cols[0::6] = 3 * bp[:, 0]
@@ -1349,6 +1401,8 @@ def extract_base_only(data: dict[str, Any]) -> dict[str, Any]:
       'h_nest': h_nest,
       'h_dir': h_dir,
       'h_minor': h_minor,
+      'h_intra_flap': h_intra_flap,
+      'h_ls_pocket': h_ls_pocket,
       'h_len': h_len,
       'h_mid': h_mid,
       'v_rank': v_rank_b,
@@ -1424,6 +1478,8 @@ def lm_solve(
     gamma_v: float | np.ndarray = 0.25,
     pin_ref: np.ndarray | None = None,
     w_pin: float = 1e-4,
+    guide_ref: np.ndarray | None = None,
+    w_guide: float = 0.0,
     max_iters: int = 9,
     step_cap: float = 0.065,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -1445,6 +1501,9 @@ def lm_solve(
     gamma_v: Viscous implicit-Euler inertia weight (scalar or per-vertex).
     pin_ref: Optional coordinate pin target `(nV, 3)`.
     w_pin: Soft pinning stiffness applied toward `pin_ref`.
+    guide_ref: Optional rotation-aligned reference coordinates `(nV, 3)` for
+      branch guidance.
+    w_guide: Soft coordinate guidance stiffness applied toward `guide_ref`.
     max_iters: Maximum LM iterations.
     step_cap: Per-step vertex displacement cap.
 
@@ -1468,6 +1527,12 @@ def lm_solve(
       else np.repeat(gamma_v, 3)
   )
   pf = p_prev.reshape(-1)
+  gf = (
+      guide_ref.reshape(-1)
+      if (guide_ref is not None and w_guide > 0.0)
+      else None
+  )
+  wg = float(w_guide) if gf is not None else 0.0
   pin_ref_v = (pin_ref if pin_ref is not None else p_prev)[
       sd['root_verts']
   ].reshape(-1)
@@ -1487,9 +1552,13 @@ def lm_solve(
       es = 0.5 * w_sign * float(np.dot(viol, viol))
     dp = x.reshape(-1) - pf
     ev = 0.5 * float(np.dot(gv * dp, dp))
+    eg = 0.0
+    if gf is not None:
+      dg = x.reshape(-1) - gf
+      eg = 0.5 * wg * float(np.dot(dg, dg))
     pr = x.reshape(-1)[pin_idx] - pin_ref_v
     ep = 0.5 * w_pin * float(np.dot(pr, pr))
-    return eb + eh + es + ev + ep, th
+    return eb + eh + es + ev + eg + ep, th
 
   p = p_init.copy()
   th_ref = prev_th.copy()
@@ -1538,13 +1607,15 @@ def lm_solve(
     g_vec = (
         (jb_raw.T @ (bw * rb)) + (jh_raw.T @ rhs_h) + gv * (p.reshape(-1) - pf)
     )
+    if gf is not None:
+      g_vec += wg * (p.reshape(-1) - gf)
     g_vec[pin_idx] += w_pin * (p.reshape(-1)[pin_idx] - pin_ref_v)
     if float(np.max(np.abs(g_vec))) < 1e-4 and float(np.max(np.abs(rb))) < 2e-4:
       break
 
     accepted = False
     for _ in range(5):
-      d_add = gv + lam * (h_diag + 1e-2) + 1e-6
+      d_add = gv + wg + lam * (h_diag + 1e-2) + 1e-6
       d_add[pin_idx] += w_pin
       h_mat = h_base_mat + sp.diags(d_add, format='csc')
       step = spla.spsolve(h_mat, -g_vec, permc_spec='MMD_AT_PLUS_A')
@@ -1743,7 +1814,12 @@ def unfold_tail_exact(
   h_base, h_sgn = sd['h_is_base'], sd['h_sgn']
   th_z = np.zeros(sd['nH'], dtype=np.float64)
   p_cur, th_cur = p.copy(), prev_th.copy()
-  prev_rem, stall = 999.0, 0
+  stall, n_escapes = 0, 0
+  if np.any(h_base):
+    init_mod = np.abs(wrap_pi(th_cur[h_base])) * 180.0 / math.pi
+    best_mx, best_mean = float(init_mod.max()), float(init_mod.mean())
+  else:
+    best_mx, best_mean = 0.0, 0.0
   for uf in range(max_extra):
     if not np.any(h_base):
       break
@@ -1751,18 +1827,28 @@ def unfold_tail_exact(
     mx_d, mean_d = float(a_mod.max()), float(a_mod.mean())
     if mx_d < 0.25:
       break
-    stall = (stall + 1) if abs(prev_rem - mx_d) < 1.2 else 0
-    prev_rem = mx_d
+    if uf > 0:
+      if mx_d < best_mx - 0.5 or mean_d < best_mean - 0.3:
+        stall = 0
+        best_mx = min(best_mx, mx_d)
+        best_mean = min(best_mean, mean_d)
+      else:
+        stall += 1
     th_fixed = wrap_pi(th_cur)
     near_pi = h_base & (np.abs(th_fixed) > 2.75)
     th_fixed = np.where(near_pi, h_sgn * np.abs(th_fixed), th_fixed)
     extra_w = np.where(
-        h_base, 1.0 + 3.0 * (np.abs(wrap_pi(th_fixed)) / math.pi), 1.0
+        h_base,
+        1.0
+        + (4.0 if stall >= 3 else 3.0) * (np.abs(wrap_pi(th_fixed)) / math.pi),
+        1.0,
     )
+    escaped = False
     if stall >= 3:
-      wb = 180.0 if stall < 6 else 90.0
+      wb = 160.0 if stall < 6 else 70.0
+      w_flat = 0.08 if stall >= 4 else 0.25
       gv = max(0.015, 0.20 * (0.8 ** max(0, uf - 2)))
-      w_uf = lscale * np.where(h_base, 4.5, 0.9) * extra_w
+      w_uf = lscale * np.where(h_base, 4.5, w_flat) * extra_w
       p_tmp, _ = lm_solve(
           p_cur,
           p_cur,
@@ -1786,36 +1872,55 @@ def unfold_tail_exact(
           p_tmp,
           th_t,
           sd,
-          np.where(h_base, wrap_pi(th_t) * 0.90, 0.0),
-          lscale * np.where(h_base, 0.4, 0.6),
-          w_bar=720.0,
+          np.where(h_base, wrap_pi(th_t) * 0.72, 0.0),
+          lscale * np.where(h_base, 0.55, 0.35),
+          w_bar=560.0,
           w_sign=0.0,
-          gamma_v=0.35,
+          gamma_v=0.30,
           pin_ref=p_tmp,
           w_pin=1e-4,
           max_iters=7,
       )
-      if stall >= 8 and mean_d < 35.0:
+      if (stall >= 7 and mean_d < 45.0) or (stall >= 12 and mean_d < 65.0):
+        n_escapes += 1
         r0, cs0, cr0 = kabsch(p_nxt, sd['flat3'])
         pa = (p_nxt - cs0) @ r0.T + cr0
-        alpha = DEFAULT_SOLVER_CONFIG.stall_blend_alpha
+        alpha = min(
+            0.75,
+            DEFAULT_SOLVER_CONFIG.stall_blend_alpha + 0.15 * (n_escapes - 1),
+        )
         pa_blend = (1.0 - alpha) * pa + alpha * sd['flat3']
         tht, _, _ = compute_dihedrals(pa_blend, sd['hv'], return_jac=False)
-        p_nxt, th_nxt = lm_solve(
+        p_mid, th_mid = lm_solve(
             pa_blend,
             pa_blend,
             tht,
             sd,
-            np.where(h_base, 0.5 * wrap_pi(tht), 0.0),
-            lscale * np.where(h_base, 1.5, 0.8),
-            w_bar=600.0,
+            np.where(h_base, 0.20 * wrap_pi(tht), 0.0),
+            lscale * np.where(h_base, 2.5, 0.18),
+            w_bar=280.0,
             w_sign=0.0,
-            gamma_v=0.5,
+            gamma_v=0.30,
             pin_ref=sd['flat3'],
             w_pin=1e-3,
             max_iters=8,
         )
+        p_nxt, th_nxt = lm_solve(
+            p_mid,
+            p_mid,
+            th_mid,
+            sd,
+            np.where(h_base, 0.75 * wrap_pi(th_mid), 0.0),
+            lscale * np.where(h_base, 1.0, 0.40),
+            w_bar=640.0,
+            w_sign=0.0,
+            gamma_v=0.40,
+            pin_ref=sd['flat3'],
+            w_pin=1e-3,
+            max_iters=7,
+        )
         stall = 0
+        escaped = True
     else:
       w_uf = lscale * np.where(h_base, 2.8, 0.8) * extra_w
       gv = max(0.004, 0.30 * (0.72**uf))
@@ -1833,9 +1938,21 @@ def unfold_tail_exact(
           w_pin=1e-4,
           max_iters=9,
       )
-    if float(np.linalg.norm(p_nxt - p_cur, axis=1).max()) > 0.003:
+    a_nxt = np.abs(wrap_pi(th_nxt[h_base])) * 180.0 / math.pi
+    mx_nxt, mean_nxt = float(a_nxt.max()), float(a_nxt.mean())
+    made_progress = (
+        escaped
+        or stall < 3
+        or mx_nxt < best_mx - 0.5
+        or mean_nxt < best_mean - 0.2
+    )
+    step_d = float(np.linalg.norm(p_nxt - p_cur, axis=1).max())
+    if made_progress and (step_d > 0.003 or escaped):
       back.append(p_nxt.copy())
-    p_cur, th_cur = p_nxt, th_nxt
+      p_cur, th_cur = p_nxt, th_nxt
+    if escaped:
+      best_mx = min(best_mx, mx_nxt)
+      best_mean = min(best_mean, mean_nxt)
   rem = (
       float(np.abs(wrap_pi(th_cur[h_base])).max()) * 180.0 / math.pi
       if np.any(h_base)
@@ -1846,6 +1963,179 @@ def unfold_tail_exact(
       np.linalg.norm((p_cur - cs0) @ r0.T + cr0 - sd['flat3'], axis=1).max()
   )
   return p_cur, rem, fg
+
+
+def fold_tail_exact(
+    p: np.ndarray,
+    prev_th: np.ndarray,
+    raw_fwd: list[np.ndarray],
+    sd: dict[str, Any],
+    lscale: np.ndarray,
+    max_extra: int = 24,
+) -> tuple[np.ndarray, np.ndarray]:
+  """Closes residual forward-fold flaps onto `pos_base` via adaptive saddle relief."""
+  cfg = DEFAULT_SOLVER_CONFIG
+  h_base, h_sgn = sd['h_is_base'], sd['h_sgn']
+  th_180 = np.where(h_base, h_sgn * math.pi, 0.0)
+  p_cur, th_cur = p.copy(), prev_th.copy()
+  if not np.any(h_base):
+    return p_cur, th_cur
+  stall, n_escapes = 0, 0
+  best_err = signed_base_angle_error_deg(th_cur, h_base, h_sgn)
+  for uf in range(max_extra):
+    err_deg = signed_base_angle_error_deg(th_cur, h_base, h_sgn)
+    mx_err = (
+        float(np.abs(th_cur[h_base] - h_sgn[h_base] * math.pi).max())
+        * 180.0
+        / math.pi
+    )
+    if err_deg < 0.25 and mx_err < 1.5:
+      break
+    if uf > 0:
+      if err_deg < best_err - 0.5:
+        stall = 0
+        best_err = err_deg
+      else:
+        stall += 1
+    escaped = False
+    if stall >= 3:
+      rem_frac = np.abs(th_cur - th_180) / math.pi
+      extra_w = np.where(h_base, 1.0 + 3.0 * np.minimum(1.5, rem_frac), 1.0)
+      wb = 200.0 if stall < 6 else 90.0
+      p_tmp, th_t = lm_solve(
+          p_cur,
+          p_cur,
+          th_cur,
+          sd,
+          th_180,
+          lscale * np.where(h_base, 4.5, 0.12) * extra_w,
+          w_bar=wb,
+          w_sign=cfg.w_sign_fwd,
+          gamma_v=0.08,
+          pin_ref=p_cur,
+          w_pin=cfg.w_pin_cont,
+          max_iters=9,
+          step_cap=0.05,
+      )
+      p_nxt, th_nxt = lm_solve(
+          p_tmp,
+          p_tmp,
+          th_t,
+          sd,
+          th_180,
+          lscale * np.where(h_base, 3.0, 0.40),
+          w_bar=680.0,
+          w_sign=cfg.w_sign_fwd,
+          gamma_v=0.08,
+          pin_ref=p_tmp,
+          w_pin=cfg.w_pin_cont,
+          max_iters=8,
+      )
+      if stall >= 6 and err_deg < 40.0:
+        n_escapes += 1
+        rb, csb, crb = kabsch(p_nxt, sd['pos_base'])
+        pa = (p_nxt - csb) @ rb.T + crb
+        alpha = min(0.75, 0.28 + 0.15 * (n_escapes - 1))
+        pa_blend = (1.0 - alpha) * pa + alpha * sd['pos_base']
+        tht, _, _ = compute_dihedrals(
+            pa_blend, sd['hv'], prev_th=th_nxt, return_jac=False
+        )
+        p_mid, th_mid = lm_solve(
+            pa_blend,
+            pa_blend,
+            tht,
+            sd,
+            th_180,
+            lscale * np.where(h_base, 3.5, 0.20),
+            w_bar=360.0,
+            w_sign=cfg.w_sign_fwd,
+            gamma_v=0.15,
+            pin_ref=sd['pos_base'],
+            w_pin=cfg.w_pin_cont,
+            max_iters=8,
+        )
+        p_nxt, th_nxt = lm_solve(
+            p_mid,
+            p_mid,
+            th_mid,
+            sd,
+            th_180,
+            lscale * np.where(h_base, 3.0, 0.45),
+            w_bar=720.0,
+            w_sign=cfg.w_sign_fwd,
+            gamma_v=0.10,
+            pin_ref=sd['pos_base'],
+            w_pin=cfg.w_pin_cont,
+            max_iters=8,
+        )
+        stall = 0
+        escaped = True
+    else:
+      p_nxt, th_nxt = lm_solve(
+          p_cur,
+          p_cur,
+          th_cur,
+          sd,
+          th_180,
+          lscale * np.where(h_base, 3.5, 0.45),
+          w_bar=720.0,
+          w_sign=cfg.w_sign_fwd,
+          gamma_v=0.04,
+          pin_ref=p_cur,
+          w_pin=cfg.w_pin_cont,
+          max_iters=9,
+      )
+    err_nxt = signed_base_angle_error_deg(th_nxt, h_base, h_sgn)
+    step_d = float(np.linalg.norm(p_nxt - p_cur, axis=1).max())
+    made_progress = escaped or stall < 3 or err_nxt < best_err - 0.2 or uf < 4
+    if made_progress and (step_d > 0.003 or escaped):
+      raw_fwd.append(p_nxt.copy())
+      p_cur, th_cur = p_nxt, th_nxt
+    if escaped:
+      best_err = min(best_err, err_nxt)
+  # Smoothly bridge any residual Kabsch gap to `pos_base` along the isometric
+  # manifold using decelerating steps so the final interval neither stretches
+  # linearly nor causes a velocity spike entering the pause at `baseCompleteT`.
+  pre_err = signed_base_angle_error_deg(th_cur, h_base, h_sgn)
+  rb, csb, crb = kabsch(p_cur, sd['pos_base'])
+  pa = (p_cur - csb) @ rb.T + crb
+  diffs = np.linalg.norm(pa - sd['pos_base'], axis=1)
+  rem_rms = float(np.sqrt(np.mean(diffs * diffs)))
+  rem_max = float(diffs.max())
+  if (
+      (rem_rms > 0.008 or rem_max > 0.015)
+      and pre_err < 40.0
+      and rem_max < 0.25
+  ):
+    th_start = th_cur.copy()
+    n_bridge = max(3, min(8, int(math.ceil(rem_max / 0.025))))
+    for bi in range(1, n_bridge + 1):
+      u = bi / (n_bridge + 1)
+      # Ease-in toward `pos_base` so step widths taper near the resting state.
+      frac = 1.0 - (1.0 - u) ** 1.35
+      p_bl = (1.0 - frac) * pa + frac * sd['pos_base']
+      th_tgt_bi = (1.0 - frac) * th_start + frac * th_180
+      th_bl, _, _ = compute_dihedrals(
+          p_bl, sd['hv'], prev_th=th_cur, return_jac=False
+      )
+      p_cur, th_cur = lm_solve(
+          p_bl,
+          p_bl,
+          th_bl,
+          sd,
+          th_tgt_bi,
+          lscale * np.where(h_base, 2.5, 0.45),
+          w_bar=720.0,
+          w_sign=cfg.w_sign_fwd,
+          gamma_v=0.45 + 0.6 * frac,
+          pin_ref=p_bl,
+          w_pin=cfg.w_pin_cont,
+          guide_ref=p_bl,
+          w_guide=12.0 * frac,
+          max_iters=7,
+      )
+      raw_fwd.append(p_cur.copy())
+  return p_cur, th_cur, pre_err
 
 
 def polish_resample_bisect(
@@ -1900,9 +2190,12 @@ def polish_resample_bisect(
     mx = float(np.linalg.norm(al[k] - al[k - 1], axis=1).max())
     cum.append(cum[-1] + (0.6 * rms + 0.4 * mx + 0.0018) ** power)
   tot = cum[-1] or 1.0
+  # Always reserve ~22% of `max_k` for midpoint bisection on large rotations;
+  # otherwise `target_k >= max_k` would skip bisection entirely.
+  eff_target = min(target_k, max_k, max(3, int(round(max_k * 0.78))))
   res = [sd['flat3'].copy()]
-  for i in range(1, target_k - 1):
-    tgt = (i / (target_k - 1)) * tot
+  for i in range(1, eff_target - 1):
+    tgt = (i / (eff_target - 1)) * tot
     hi = 1
     while hi < len(al) - 1 and cum[hi] < tgt:
       hi += 1
@@ -1932,7 +2225,7 @@ def polish_resample_bisect(
     res.append(pm)
   res.append(sd['pos_base'].copy())
 
-  for _ in range(3):
+  for _ in range(4):
     if len(res) >= max_k:
       break
     nxt = [res[0]]
@@ -1942,7 +2235,7 @@ def polish_resample_bisect(
       mid = 0.5 * (a + b)
       _, _, ad, wp, n20 = frame_strain_stats(mid, sd)
       step = float(np.linalg.norm(b - a, axis=1).max())
-      if (len(nxt) + (len(res) - k) < max_k) and (
+      if (len(nxt) + (len(res) - k) <= max_k) and (
           ad > 0.7 or wp > 2.2 or n20 > 0 or step > 0.048
       ):
         tha, _, _ = compute_dihedrals(a, sd['hv'], return_jac=False)
@@ -1994,6 +2287,7 @@ def prune_backtracks(
     max_jump: int = 10,
     ratio_thresh: float = 0.45,
     max_chord: float = 0.055,
+    sd: dict[str, Any] | None = None,
 ) -> tuple[list[np.ndarray], int]:
   """Removes isolated `A -> B -> A` bistable excursions via shortest-path DP.
 
@@ -2002,6 +2296,8 @@ def prune_backtracks(
     max_jump: Maximum keyframe span allowed for a shortcut chord.
     ratio_thresh: Maximum chord-to-path RMS ratio triggering a skip.
     max_chord: Maximum vertex displacement along a skipped chord.
+    sd: Optional base-only solver dict; when supplied, rejects any shortcut
+      chord whose midpoint warps triangles or drifts surface area.
 
   Returns:
     Tuple `(pruned_frames, num_dropped)` preserving length `len(frames)`.
@@ -2010,6 +2306,11 @@ def prune_backtracks(
   if k_len <= 3:
     return [f.copy() for f in frames], 0
   pts = [np.asarray(f, dtype=np.float64).reshape(-1, 3) for f in frames]
+  use_idx = (
+      sd['used_old']
+      if (sd is not None and len(pts[0]) == sd['nV_full'])
+      else None
+  )
   sr = np.zeros(k_len - 1, dtype=np.float64)
   sm = np.zeros(k_len - 1, dtype=np.float64)
   for k in range(k_len - 1):
@@ -2035,6 +2336,12 @@ def prune_backtracks(
       dr = float(np.sqrt(np.mean(d2)))
       dm = float(np.sqrt(np.max(d2)))
       if dr < ratio_thresh * path_rms and dm < max_chord:
+        if sd is not None:
+          mid = 0.5 * (pts[i] + pts[j])
+          mid_b = mid[use_idx] if use_idx is not None else mid
+          _, _, mid_ad, mid_wp, mid_n20 = frame_strain_stats(mid_b, sd)
+          if mid_ad > 2.5 or mid_wp > 8.0 or mid_n20 > 0:
+            continue
         c = dp[i] + (dr**2 + 0.25 * dm**2) / (j - i)
         if c < dp[j]:
           dp[j] = c
@@ -2100,10 +2407,143 @@ def smooth_retime(
   return out
 
 
+def polish_base_frames_isometric(
+    frames: Sequence[np.ndarray],
+    sd: dict[str, Any],
+    max_k: int | None = None,
+    *,
+    allow_bisect: bool = True,
+) -> list[np.ndarray]:
+  """Projects interpolated base frames onto the isometric manifold and bisects strained gaps."""
+  h_base = sd['h_is_base']
+  w_pol = np.where(h_base, 0.25, 0.35)
+  out = [f.copy() for f in frames]
+  for k in range(1, len(out) - 1):
+    _, p95, ad, wp, n20 = frame_strain_stats(out[k], sd)
+    if p95 > 0.8 or ad > 0.6 or wp > 1.5 or n20 > 0:
+      th_prev, _, _ = compute_dihedrals(
+          out[k - 1], sd['hv'], return_jac=False
+      )
+      th_next, _, _ = compute_dihedrals(
+          out[k + 1], sd['hv'], prev_th=th_prev, return_jac=False
+      )
+      thm = 0.5 * (th_prev + th_next)
+      d_orig = max(
+          float(np.linalg.norm(out[k] - out[k - 1], axis=1).max()),
+          float(np.linalg.norm(out[k + 1] - out[k], axis=1).max()),
+      )
+      cand, _ = lm_solve(
+          out[k],
+          out[k],
+          thm,
+          sd,
+          np.where(h_base, thm, 0.0),
+          w_pol,
+          w_bar=750.0,
+          w_sign=0.0,
+          gamma_v=4.0,
+          max_iters=6,
+          step_cap=0.035,
+      )
+      d_cand = max(
+          float(np.linalg.norm(cand - out[k - 1], axis=1).max()),
+          float(np.linalg.norm(out[k + 1] - cand, axis=1).max()),
+      )
+      if d_cand <= max(1.25 * d_orig + 0.012, 0.045):
+        out[k] = cand
+      else:
+        # Take the isometric projection damped toward `out[k]` if an unstable
+        # bistable flap would otherwise jump toward an adjacent keyframe.
+        blend = 0.5 * out[k] + 0.5 * cand
+        _, _, adb, wpb, _ = frame_strain_stats(blend, sd)
+        if adb < ad or wpb < wp:
+          out[k] = blend
+  if not allow_bisect:
+    out[0] = sd['flat3'].copy()
+    out[-1] = sd['pos_base'].copy()
+    return out
+  # Eliminate any remaining high-strain midpoint chord between adjacent frames.
+  cap = max_k if max_k is not None else len(out)
+  for _ in range(16):
+    worst_k, worst_ad = -1, 0.0
+    for k in range(len(out) - 1):
+      mid = 0.5 * (out[k] + out[k + 1])
+      _, _, ad, wp, n20 = frame_strain_stats(mid, sd)
+      score = ad + 0.3 * wp + (2.0 if n20 > 0 else 0.0)
+      if (ad > 1.8 or wp > 5.0 or n20 > 0) and score > worst_ad:
+        worst_ad = score
+        worst_k = k
+    if worst_k < 0:
+      break
+    a, b = out[worst_k], out[worst_k + 1]
+    mid = 0.5 * (a + b)
+    tha, _, _ = compute_dihedrals(a, sd['hv'], return_jac=False)
+    thb, _, _ = compute_dihedrals(b, sd['hv'], prev_th=tha, return_jac=False)
+    thm = 0.5 * (tha + thb)
+    pm, _ = lm_solve(
+        mid,
+        mid,
+        thm,
+        sd,
+        np.where(h_base, thm, 0.0),
+        w_pol,
+        w_bar=750.0,
+        w_sign=0.0,
+        gamma_v=1.5,
+        max_iters=6,
+    )
+    _, _, adm, wpm, n20m = frame_strain_stats(pm, sd)
+    score_m = adm + 0.3 * wpm + (2.0 if n20m > 0 else 0.0)
+    if score_m >= worst_ad - 0.05:
+      break
+    out.insert(worst_k + 1, pm)
+    if len(out) > cap:
+      # Drop the interior frame whose removal creates the smallest combined
+      # step-displacement and local velocity-spike ratio within `cap`.
+      best_drop, best_cost = -1, 1e18
+      for j in range(1, len(out) - 1):
+        if j in (worst_k, worst_k + 1, worst_k + 2):
+          continue
+        c_mid = 0.5 * (out[j - 1] + out[j + 1])
+        _, _, c_ad, c_wp, c_n20 = frame_strain_stats(c_mid, sd)
+        if c_ad > 1.0 or c_wp > 2.5 or c_n20 > 0:
+          continue
+        d_step = float(
+            np.linalg.norm(out[j + 1] - out[j - 1], axis=1).max()
+        )
+        d_prev = (
+            float(np.linalg.norm(out[j - 1] - out[j - 2], axis=1).max())
+            if j >= 2
+            else d_step
+        )
+        d_next = (
+            float(np.linalg.norm(out[j + 2] - out[j + 1], axis=1).max())
+            if j + 2 < len(out)
+            else d_step
+        )
+        nb = max(1e-3, 0.5 * (d_prev + d_next))
+        ratio = d_step / nb
+        if ratio > 2.6:
+          continue
+        cost = d_step * (1.0 + 0.5 * max(0.0, ratio - 1.0))
+        if cost < best_cost:
+          best_cost = cost
+          best_drop = j
+      if best_drop > 0:
+        out.pop(best_drop)
+      else:
+        out.pop(worst_k + 1)
+        break
+  out[0] = sd['flat3'].copy()
+  out[-1] = sd['pos_base'].copy()
+  return out
+
+
 def make_schedule_fn(
-    strategy: str, head_shift: float = 0.0
+    strategy: str, head_shift: float = 0.0, nest_spread: float = 0.0
 ) -> Callable[[dict[str, Any], float], np.ndarray]:
   """Returns dihedral fraction generator `f(sd, s) -> [0, 1]^nH`."""
+  nest_spread = max(0.0, min(0.5, float(nest_spread)))
   if strategy == 'rev_unif':
     return lambda sd, s: np.full(sd['nH'], 1.0 - sm5(s), dtype=np.float64)
   if strategy == 'rev_mf':
@@ -2126,6 +2566,8 @@ def make_schedule_fn(
 
     return _rev_mf
   if strategy == 'rev_nest':
+    spread = nest_spread if nest_spread > 0.0 else 0.14
+    span = max(0.45, 0.96 - spread)
 
     def _rev_nest(sd: dict[str, Any], s: float) -> np.ndarray:
       logn = np.log1p(sd['h_nest']) / math.log1p(
@@ -2135,7 +2577,7 @@ def make_schedule_fn(
       for h in range(sd['nH']):
         if not sd['h_is_base'][h]:
           continue
-        u = (s - 0.14 * (1.0 - float(logn[h]))) / 0.82
+        u = (s - spread * (1.0 - float(logn[h]))) / span
         out[h] = 1.0 - sm5(u)
       return out
 
@@ -2143,6 +2585,8 @@ def make_schedule_fn(
   if strategy == 'fwd_unif':
     return lambda sd, g: np.full(sd['nH'], sm5(g), dtype=np.float64)
   if strategy == 'fwd_nest':
+    spread = nest_spread if nest_spread > 0.0 else 0.10
+    span = max(0.45, 1.0 - spread)
 
     def _fwd_nest(sd: dict[str, Any], g: float) -> np.ndarray:
       logn = np.log1p(sd['h_nest']) / math.log1p(
@@ -2152,11 +2596,164 @@ def make_schedule_fn(
       for h in range(sd['nH']):
         if not sd['h_is_base'][h]:
           continue
-        u = (g - 0.10 * float(logn[h])) / 0.90
+        u = (g - spread * float(logn[h])) / span
         out[h] = sm5(u)
       return out
 
     return _fwd_nest
+  if strategy == 'fwd_mf':
+
+    def _fwd_mf(sd: dict[str, Any], g: float) -> np.ndarray:
+      out = np.zeros(sd['nH'], dtype=np.float64)
+      for h in range(sd['nH']):
+        if not sd['h_is_base'][h]:
+          continue
+        if sd['h_minor'][h]:
+          u = (g - 0.22) / 0.78
+        elif sd['h_dir'][h] == 3:
+          u = (g - 0.08) / 0.74
+        else:
+          u = g / 0.74
+        out[h] = sm5(u)
+      return out
+
+    return _fwd_mf
+  if strategy in ('rev_rad', 'fwd_rad', 'rev_cin', 'fwd_cin'):
+    spread = nest_spread if nest_spread > 0.0 else 0.18
+    is_rev_s = strategy.startswith('rev')
+    is_center_first = strategy.endswith('cin')
+    span = max(0.38, (0.96 if is_rev_s else 1.0) - spread)
+
+    def _rad(sd: dict[str, Any], s: float) -> np.ndarray:
+      mid = sd['h_mid']
+      rad = np.clip(
+          np.hypot(mid[:, 0] - 0.5, mid[:, 1] - 0.5) / math.sqrt(0.5),
+          0.0,
+          1.0,
+      )
+      # `rev_rad`/`fwd_rad` fold outer perimeter first; `rev_cin`/`fwd_cin`
+      # fold central creases (e.g. central level shifters) first.
+      priority = (1.0 - rad) if is_center_first else rad
+      out = np.zeros(sd['nH'], dtype=np.float64)
+      for h in range(sd['nH']):
+        if not sd['h_is_base'][h]:
+          continue
+        if is_rev_s:
+          u = (s - spread * float(priority[h])) / span
+          out[h] = 1.0 - sm5(u)
+        else:
+          u = (s - spread * (1.0 - float(priority[h]))) / span
+          out[h] = sm5(u)
+      return out
+
+    return _rad
+  if strategy in ('rev_symx', 'fwd_symx'):
+    spread = nest_spread if nest_spread > 0.0 else 0.18
+    span = max(0.45, (0.96 if strategy == 'rev_symx' else 1.0) - spread)
+
+    def _symx(sd: dict[str, Any], s: float) -> np.ndarray:
+      rx = np.clip(2.0 * np.abs(sd['h_mid'][:, 0] - 0.5), 0.0, 1.0)
+      out = np.zeros(sd['nH'], dtype=np.float64)
+      is_rev_s = strategy == 'rev_symx'
+      for h in range(sd['nH']):
+        if not sd['h_is_base'][h]:
+          continue
+        if is_rev_s:
+          # Unfold centerline spine/bridge first, lateral twins last.
+          u = (s - spread * float(rx[h])) / span
+          out[h] = 1.0 - sm5(u)
+        else:
+          u = (s - spread * (1.0 - float(rx[h]))) / span
+          out[h] = sm5(u)
+      return out
+
+    return _symx
+  if strategy in ('rev_flap', 'fwd_flap'):
+    spread = nest_spread if nest_spread > 0.0 else 0.36
+    is_rev_s = strategy == 'rev_flap'
+    # Wave 1 (`h_intra_flap`) collapses completely flat before Wave 2 (river /
+    # major book folds) closes, preventing open flaps from colliding.
+    if is_rev_s:
+      w1_span = max(0.28, 0.88 - spread)
+      w2_span = max(0.30, min(0.86, 0.96 - spread))
+    else:
+      w1_span = max(0.28, min(0.90, 0.92 - spread))
+      w2_span = max(0.28, 0.88 - spread)
+
+    def _flap(sd: dict[str, Any], s: float) -> np.ndarray:
+      logn = np.log1p(sd['h_nest']) / math.log1p(
+          max(1.0, float(sd['h_nest'].max()))
+      )
+      intra = sd['h_intra_flap']
+      out = np.zeros(sd['nH'], dtype=np.float64)
+      for h in range(sd['nH']):
+        if not sd['h_is_base'][h]:
+          continue
+        if is_rev_s:
+          # Reverse: unfold major rivers/book folds FIRST (`s` near 0),
+          # intra-flap pleats LAST (`s` near 1) -> forward folds flaps FIRST.
+          if intra[h]:
+            u = (s - spread - 0.12 * (1.0 - float(logn[h]))) / w1_span
+          else:
+            u = (s - 0.14 * (1.0 - float(logn[h]))) / w2_span
+          out[h] = 1.0 - sm5(u)
+        else:
+          if intra[h]:
+            u = (s - 0.10 * float(logn[h])) / w1_span
+          else:
+            u = (s - spread - 0.12 * float(logn[h])) / w2_span
+          out[h] = sm5(u)
+      return out
+
+    return _flap
+  if strategy in ('rev_ls', 'fwd_ls'):
+    spread = nest_spread if nest_spread > 0.0 else 0.24
+    is_rev_s = strategy == 'rev_ls'
+
+    def _ls(sd: dict[str, Any], s: float) -> np.ndarray:
+      logn = np.log1p(sd['h_nest']) / math.log1p(
+          max(1.0, float(sd['h_nest'].max()))
+      )
+      mid = sd['h_mid']
+      rad = np.clip(
+          np.hypot(mid[:, 0] - 0.5, mid[:, 1] - 0.5) / math.sqrt(0.5),
+          0.0,
+          1.0,
+      )
+      is_pocket = sd['h_ls_pocket'] | (
+          (sd['h_dir'] >= 3) & (sd['h_nest'] <= 5.0)
+      )
+      is_central_ls = is_pocket & (rad < 0.62)
+      out = np.zeros(sd['nH'], dtype=np.float64)
+      for h in range(sd['nH']):
+        if not sd['h_is_base'][h]:
+          continue
+        if is_rev_s:
+          # Reverse: unfold outer/major folds first, central level-shifter
+          # pockets last -> forward folds central level shifters cleanly first.
+          c_delay = min(0.55, spread * 1.4)
+          if is_central_ls[h]:
+            u = (s - c_delay) / max(0.30, 1.0 - c_delay)
+          elif is_pocket[h]:
+            u = (s - spread) / max(0.35, 1.0 - spread)
+          else:
+            u = (s - 0.12 * (1.0 - float(logn[h]))) / min(
+                0.88, max(0.45, 0.90 - spread)
+            )
+          out[h] = 1.0 - sm5(u)
+        else:
+          if is_central_ls[h]:
+            u = s / 0.34
+          elif is_pocket[h]:
+            u = (s - 0.06) / 0.46
+          else:
+            u = (s - spread - 0.18 * float(logn[h])) / max(
+                0.28, 0.82 - spread
+            )
+          out[h] = sm5(u)
+      return out
+
+    return _ls
   raise ValueError(f'Unknown strategy: {strategy!r}')
 
 
@@ -2170,6 +2767,9 @@ def solve_act1_lm(
     max_k: int = 131,
     seed_puff: float = 0.002,
     head_shift: float = 0.0,
+    nest_spread: float = 0.0,
+    prune_ratio: float = 0.0,
+    retime_power: float = 0.0,
     verbose: bool = True,
 ) -> tuple[list[np.ndarray], dict[str, Any]]:
   """Runs one Global Sparse LM collapse trajectory and lifts it to all vertices."""
@@ -2177,10 +2777,200 @@ def solve_act1_lm(
   h_base, h_sgn = sd['h_is_base'], sd['h_sgn']
   mean_len = float(sd['h_len'].mean()) if len(sd['h_len']) else 1.0
   lscale = np.maximum(0.25, sd['h_len'] / max(mean_len, 1e-6))
-  sched_fn = make_schedule_fn(strategy, head_shift=head_shift)
-  is_rev = strategy.startswith('rev')
+  is_bidir = strategy.startswith('bidir_')
+  sched_name = f"rev_{strategy[len('bidir_'):]}" if is_bidir else strategy
+  sched_fn = make_schedule_fn(
+      sched_name, head_shift=head_shift, nest_spread=nest_spread
+  )
+  is_rev = sched_name.startswith('rev')
 
-  if is_rev:
+  if is_bidir:
+    # Bidirectional manifold continuation:
+    # 1) Unfold backward from `pos_base` only to an open, ply-ordered midpoint
+    #    (`mean_deg <= 58 deg`), completely avoiding `unfold_tail_exact` stalls.
+    # 2) Fold forward directly from `flat3` into that exact midpoint with smooth
+    #    rotation-invariant Kabsch branch guidance from step 1, giving a crisp,
+    #    symmetrical first half joined seamlessly to the low-intersection second
+    #    half.
+    cfg = DEFAULT_SOLVER_CONFIG
+    p = sd['pos_base'].copy()
+    p_seed = p.copy()
+    p_seed[:, 2] += seed_puff * sd['v_rank']
+    prev_th = np.where(h_base, h_sgn * math.pi, 0.0)
+    back = [sd['pos_base'].copy()]
+    gamma_cur = 0.32
+    k_stop = min(n_steps, max(12, int(round(0.68 * n_steps))))
+    for k in range(1, k_stop + 1):
+      s = k / n_steps
+      frac = sched_fn(sd, s)
+      th_tgt = np.where(h_base, h_sgn * frac * math.pi, 0.0)
+      w_h = lscale * np.where(h_base, 0.65, 0.24)
+      p_nxt, th_nxt = lm_solve(
+          p_seed if k == 1 else p,
+          p,
+          prev_th,
+          sd,
+          th_tgt,
+          w_h,
+          w_bar=360.0,
+          w_sign=16.0,
+          sign_margin=0.002,
+          gamma_v=gamma_cur,
+          pin_ref=sd['pos_base'],
+          w_pin=1e-3,
+          max_iters=10 if k <= 3 else 7,
+      )
+      step_mx = float(np.linalg.norm(p_nxt - p, axis=1).max())
+      if step_mx > 0.085 and k > 2:
+        ps, ths = p.copy(), prev_th.copy()
+        for _ in range(3):
+          ps, ths = lm_solve(
+              ps,
+              ps,
+              ths,
+              sd,
+              th_tgt,
+              w_h,
+              w_bar=360.0,
+              w_sign=16.0,
+              gamma_v=max(gamma_cur * 5.0, 4.0),
+              pin_ref=sd['pos_base'],
+              w_pin=1e-3,
+              max_iters=6,
+          )
+          back.append(ps.copy())
+        p_nxt, th_nxt = ps, ths
+        gamma_cur = min(2.5, gamma_cur * 1.3)
+      else:
+        back.append(p_nxt.copy())
+        gamma_cur = max(0.32, gamma_cur * 0.92)
+      p, prev_th = p_nxt, th_nxt
+      if np.any(h_base) and k >= int(round(0.34 * n_steps)):
+        mean_deg = (
+            float(np.abs(wrap_pi(prev_th[h_base])).mean()) * 180.0 / math.pi
+        )
+        if mean_deg <= 58.0:
+          break
+
+    p_mid = back[-1].copy()
+    r_m, cs_m, cr_m = kabsch(p_mid, sd['flat3'])
+    p_mid_al = (p_mid - cs_m) @ r_m.T + cr_m
+    th_mid, _, _ = compute_dihedrals(
+        p_mid_al, sd['hv'], prev_th=prev_th, return_jac=False
+    )
+    # Keep target dihedrals strictly on the valid M/V side for forward folding.
+    th_mid = np.where(
+        h_base,
+        h_sgn * np.clip(h_sgn * th_mid, 0.0, math.pi),
+        0.0,
+    )
+
+    n_fwd = max(12, int(round(0.75 * n_steps)))
+    pf = sd['flat3'].copy()
+    pf_seed = pf.copy()
+    pf_seed[:, 2] += 1.2e-3 * sd['v_rank']
+    pf_seed += 0.008 * (p_mid_al - sd['flat3'])
+    th_f = np.zeros(sd['nH'], dtype=np.float64)
+    fwd_half = [sd['flat3'].copy()]
+    for k in range(1, n_fwd + 1):
+      g = k / n_fwd
+      sc = sm5(g)
+      th_tgt = np.where(h_base, sc * th_mid, 0.0)
+      w_h = lscale * np.where(h_base, 0.75 * (0.9 + 3.0 * g), 0.30)
+      # Smooth rotation-invariant Kabsch branch guidance from g > 0 prevents
+      # mid-fold arch switches while keeping the opening steps crisp & natural.
+      rg, csg, crg = kabsch(p_mid_al, pf)
+      g_ref = (p_mid_al - csg) @ rg.T + crg
+      wg = 0.5 * g + 16.0 * (g**3)
+      p_nxt, th_nxt = lm_solve(
+          pf_seed if k == 1 else pf,
+          pf,
+          th_f,
+          sd,
+          th_tgt,
+          w_h,
+          w_bar=cfg.w_bar_cont,
+          w_sign=cfg.w_sign_fwd,
+          sign_margin=0.002 if g > 0.06 else 0.0,
+          gamma_v=0.20 if g < 0.75 else 0.10,
+          pin_ref=sd['flat3'] if g < 0.15 else pf,
+          w_pin=cfg.w_pin_cont,
+          guide_ref=g_ref,
+          w_guide=wg,
+          max_iters=10,
+      )
+      fwd_half.append(p_nxt.copy())
+      pf, th_f = p_nxt, th_nxt
+
+    # Smoothly close any remaining branch gap into `p_mid_al` along the
+    # isometric manifold so the join at `P_mid` has near-zero discontinuity.
+    mid_mean_deg = (
+        float(np.abs(wrap_pi(prev_th[h_base])).mean()) * 180.0 / math.pi
+        if np.any(h_base)
+        else 0.0
+    )
+    pre_join_deg = (
+        float(np.abs(th_f[h_base] - th_mid[h_base]).mean()) * 180.0 / math.pi
+        if np.any(h_base)
+        else 0.0
+    )
+    rg, csg, crg = kabsch(pf, p_mid_al)
+    pf_al = (pf - csg) @ rg.T + crg
+    join_diffs = np.linalg.norm(pf_al - p_mid_al, axis=1)
+    join_max = float(join_diffs.max())
+    join_rms = float(np.sqrt(np.mean(join_diffs * join_diffs)))
+    if (
+        (join_max > 0.010 or join_rms > 0.004)
+        and join_max < 0.25
+        and pre_join_deg < 40.0
+    ):
+      th_start = th_f.copy()
+      n_br = max(4, min(12, int(math.ceil(join_max / 0.020))))
+      for bi in range(1, n_br + 1):
+        u = bi / (n_br + 1)
+        frac = sm5(u)
+        p_bl = (1.0 - frac) * pf_al + frac * p_mid_al
+        th_tgt_bi = (1.0 - frac) * th_start + frac * th_mid
+        th_bl, _, _ = compute_dihedrals(
+            p_bl, sd['hv'], prev_th=th_f, return_jac=False
+        )
+        pf, th_f = lm_solve(
+            p_bl,
+            p_bl,
+            th_bl,
+            sd,
+            th_tgt_bi,
+            lscale * np.where(h_base, 2.0 + 0.8 * frac, 0.35),
+            w_bar=720.0,
+            w_sign=cfg.w_sign_fwd,
+            gamma_v=0.4,
+            pin_ref=p_bl,
+            w_pin=cfg.w_pin_cont,
+            guide_ref=p_bl,
+            w_guide=16.0 + 32.0 * frac,
+            max_iters=9,
+        )
+        fwd_half.append(pf.copy())
+    rg, csg, crg = kabsch(pf, p_mid_al)
+    pf_al = (pf - csg) @ rg.T + crg
+    final_join_rms = float(
+        np.sqrt(np.mean(np.sum((pf_al - p_mid_al) ** 2, axis=1)))
+    )
+    post_join_deg = (
+        float(np.abs(th_f[h_base] - th_mid[h_base]).mean()) * 180.0 / math.pi
+        if np.any(h_base)
+        else 0.0
+    )
+    join_deg = max(pre_join_deg, post_join_deg)
+    raw_fwd = fwd_half + list(reversed(back[:-1]))
+    meta_end = {
+        'mid_mean_deg': round(mid_mean_deg, 2),
+        'pre_join_deg': round(pre_join_deg, 3),
+        'join_deg': round(post_join_deg, 3),
+        'end_err_deg': round(join_deg, 3),
+        'join_rms': round(final_join_rms, 5),
+    }
+  elif is_rev:
     p = sd['pos_base'].copy()
     p_seed = p.copy()
     p_seed[:, 2] += seed_puff * sd['v_rank']
@@ -2271,29 +3061,12 @@ def solve_act1_lm(
       )
       raw_fwd.append(p_nxt.copy())
       p, prev_th = p_nxt, th_nxt
-    th_180 = np.where(h_base, h_sgn * math.pi, 0.0)
-    for _ in range(8):
-      err_deg = signed_base_angle_error_deg(prev_th, h_base, h_sgn)
-      if not np.any(h_base) or err_deg < 0.25:
-        break
-      p_nxt, th_nxt = lm_solve(
-          p,
-          p,
-          prev_th,
-          sd,
-          th_180,
-          lscale * np.where(h_base, 3.5, 0.45),
-          w_bar=720.0,
-          w_sign=cfg.w_sign_fwd,
-          gamma_v=0.04,
-          pin_ref=p,
-          w_pin=cfg.w_pin_cont,
-          max_iters=9,
-      )
-      raw_fwd.append(p_nxt.copy())
-      p, prev_th = p_nxt, th_nxt
-    end_err_deg = signed_base_angle_error_deg(prev_th, h_base, h_sgn)
-    mean_end = max(0.0, 180.0 - end_err_deg)
+    p, prev_th, pre_err_deg = fold_tail_exact(
+        p, prev_th, raw_fwd, sd, lscale, max_extra=24
+    )
+    post_err_deg = signed_base_angle_error_deg(prev_th, h_base, h_sgn)
+    end_err_deg = max(pre_err_deg, post_err_deg)
+    mean_end = max(0.0, 180.0 - post_err_deg)
     rb, csb, crb = kabsch(p, sd['pos_base'])
     gap = float(
         np.sqrt(
@@ -2304,6 +3077,7 @@ def solve_act1_lm(
     )
     meta_end = {
         'end_deg': round(mean_end, 2),
+        'pre_err_deg': round(pre_err_deg, 3),
         'end_err_deg': round(end_err_deg, 3),
         'base_gap': round(gap, 5),
     }
@@ -2316,6 +3090,62 @@ def solve_act1_lm(
       power=0.65,
       grounding=grounding,
   )
+  pruned_detours = 0
+  if prune_ratio > 0.0:
+    pol, pruned_detours = prune_backtracks(
+        pol, ratio_thresh=prune_ratio, sd=sd
+    )
+    pol = polish_base_frames_isometric(
+        pol,
+        sd,
+        max_k=max(max_k, len(pol) + 16) if retime_power > 0.0 else max_k,
+        allow_bisect=True,
+    )
+  if retime_power > 0.0:
+    # Bisect strained intervals freely before arc-length re-timing so we keep
+    # uniform speed spacing after down-sampling to `max_k` (no frame drops).
+    if prune_ratio <= 0.0:
+      pol = polish_base_frames_isometric(
+          pol, sd, max_k=max(max_k, len(pol) + 16), allow_bisect=True
+      )
+    pol = smooth_retime(
+        pol, k_out=max_k, power=retime_power, mix_max=0.68, smooth_passes=1
+    )
+    pol = polish_base_frames_isometric(
+        pol, sd, max_k=max_k, allow_bisect=False
+    )
+    # Softly ease the terminal interval into `pos_base` if it exceeds the
+    # preceding step, preventing a spike against the pause at `baseCompleteT`.
+    if len(pol) >= 4:
+      d_last = float(np.linalg.norm(pol[-1] - pol[-2], axis=1).max())
+      d_prev = float(np.linalg.norm(pol[-2] - pol[-3], axis=1).max())
+      if d_last > max(1e-3, 1.35 * d_prev):
+        a, b = pol[-2], pol[-1]
+        mid = 0.5 * (a + b)
+        tha, _, _ = compute_dihedrals(a, sd['hv'], return_jac=False)
+        thb, _, _ = compute_dihedrals(
+            b, sd['hv'], prev_th=tha, return_jac=False
+        )
+        thm = 0.5 * (tha + thb)
+        pm, _ = lm_solve(
+            mid,
+            mid,
+            thm,
+            sd,
+            np.where(h_base, thm, 0.0),
+            np.where(h_base, 0.25, 0.35),
+            w_bar=750.0,
+            w_sign=0.0,
+            gamma_v=4.0,
+            max_iters=6,
+        )
+        pol = pol[:-1] + [pm, pol[-1]]
+        pol = smooth_retime(
+            pol, k_out=max_k, power=retime_power, mix_max=0.68, smooth_passes=1
+        )
+        pol = polish_base_frames_isometric(
+            pol, sd, max_k=max_k, allow_bisect=False
+        )
   st = [frame_strain_stats(x, sd) for x in pol]
   elapsed = time.time() - t0
   info = {
@@ -2326,6 +3156,7 @@ def solve_act1_lm(
       'max_area_dev_pct': round(max(x[2] for x in st), 3),
       'max_warp_pct': round(max(x[3] for x in st), 3),
       'max_edge_p95_pct': round(max(x[1] for x in st), 3),
+      'pruned_detours': pruned_detours,
       **meta_end,
   }
   if verbose:
@@ -2611,6 +3442,8 @@ def load_fold_input(
       'faces': faces,
       'baseFoldAngles': bfa,
       'faceLayerRanks': layer_ranks,
+      'facesRegion': fold_data.get('faces_bp:region'),
+      'regions': fold_data.get('file_bp:regions'),
       'posBase': pos_base.reshape(-1).tolist(),
   }
   return inp, sched_raw, layer_ranks
@@ -2658,14 +3491,16 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
       '--strategy',
       default='rev_unif',
       help=(
-          'Comma-separated list from'
-          ' {rev_unif,rev_mf,rev_nest,fwd_unif,fwd_nest}.'
+          'Comma-separated list from {rev_unif,rev_mf,rev_nest,rev_rad,'
+          'rev_cin,rev_symx,rev_flap,rev_ls,fwd_unif,fwd_nest,fwd_mf,'
+          'fwd_rad,fwd_cin,fwd_symx,fwd_flap,fwd_ls,bidir_*} '
+          '(any bidir_<base> stitches clean forward flat->mid to rev_<base>).'
       ),
   )
   parser.add_argument(
       '--grounding',
       default='pca',
-      choices=('pca', 'left_half'),
+      choices=('pca', 'left_half', 'kabsch'),
       help='SO(3) tabletop grounding mode (zero strain).',
   )
   parser.add_argument(
@@ -2688,6 +3523,15 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
       type=float,
       default=0.0,
       help='Lower-strip reverse shift for rev_mf.',
+  )
+  parser.add_argument(
+      '--nest-spread',
+      type=float,
+      default=0.0,
+      help=(
+          'Optional ply-nesting delay spread in [0, 0.5] for rev_nest/fwd_nest'
+          ' (0 uses strategy default).'
+      ),
   )
   parser.add_argument(
       '--prune-ratio',
@@ -2726,7 +3570,50 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
           ' dihedral error exceeds this threshold in degrees (<=0 disables).'
       ),
   )
+  parser.add_argument(
+      '--workers',
+      type=int,
+      default=1,
+      help='Parallel worker processes across comma-separated strategies.',
+  )
   return parser.parse_args(argv)
+
+
+def _run_strategy_worker(
+    task: tuple[
+        dict[str, Any], str, str, int, int, int, float, float, float, float
+    ],
+) -> tuple[str, list[np.ndarray], dict[str, Any]]:
+  """Runs one strategy end-to-end (helper for optional parallel evaluation)."""
+  (
+      sd,
+      strat,
+      grounding,
+      n_steps,
+      target_k,
+      max_k,
+      head_shift,
+      nest_spread,
+      prune_ratio,
+      retime_power,
+  ) = task
+  frames, info = solve_act1_lm(
+      sd,
+      strategy=strat,
+      grounding=grounding,
+      n_steps=n_steps,
+      target_k=target_k,
+      max_k=max_k,
+      head_shift=head_shift,
+      nest_spread=nest_spread,
+      prune_ratio=prune_ratio,
+      retime_power=retime_power,
+  )
+  post_area, post_warp, post_p95 = post_strain_stats(frames, sd)
+  info['post_max_area_dev_pct'] = post_area
+  info['post_max_warp_pct'] = post_warp
+  info['post_max_edge_p95_pct'] = post_p95
+  return strat, frames, info
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -2738,6 +3625,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     args.grounding = preset['grounding']
     args.max_k = preset['max_k']
     args.head_shift = preset['head_shift']
+    args.nest_spread = max(0.0, min(0.5, float(preset.get('nest_spread', 0.0))))
     args.prune_ratio = preset['prune_ratio']
     args.retime_power = preset['retime_power']
     args.max_end_err_deg = preset['max_end_err_deg']
@@ -2771,33 +3659,40 @@ def main(argv: Sequence[str] | None = None) -> None:
       flush=True,
   )
 
+  args.nest_spread = max(0.0, min(0.5, float(args.nest_spread)))
   strategies = [s.strip() for s in args.strategy.split(',') if s.strip()]
   results: dict[str, list[list[float]]] = {}
   best_frames: list[np.ndarray] | None = None
   best_info: dict[str, Any] | None = None
   best_score = float('inf')
-  for strat in strategies:
-    frames, info = solve_act1_lm(
-        sd,
-        strategy=strat,
-        grounding=args.grounding,
-        n_steps=args.n_steps,
-        target_k=args.target_k,
-        max_k=args.max_k,
-        head_shift=args.head_shift,
-    )
-    if args.prune_ratio > 0.0:
-      frames, dropped = prune_backtracks(frames, ratio_thresh=args.prune_ratio)
-      info['pruned_detours'] = dropped
-    if args.retime_power > 0.0:
-      frames = smooth_retime(frames, k_out=args.max_k, power=args.retime_power)
-    post_area, post_warp, post_p95 = post_strain_stats(frames, sd)
-    info['post_max_area_dev_pct'] = post_area
-    info['post_max_warp_pct'] = post_warp
-    info['post_max_edge_p95_pct'] = post_p95
+  tasks = [
+      (
+          sd,
+          strat,
+          args.grounding,
+          args.n_steps,
+          args.target_k,
+          args.max_k,
+          args.head_shift,
+          args.nest_spread,
+          args.prune_ratio,
+          args.retime_power,
+      )
+      for strat in strategies
+  ]
+  n_workers = max(1, min(int(args.workers), len(tasks)))
+  if n_workers > 1:
+    with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as pool:
+      outputs = list(pool.map(_run_strategy_worker, tasks))
+  else:
+    outputs = [_run_strategy_worker(t) for t in tasks]
+
+  for strat, frames, info in outputs:
     results[strat] = [np.round(f.reshape(-1), 5).tolist() for f in frames]
     rank = rank_candidate_score(
-        post_area, post_warp, float(info.get('end_err_deg', 0.0))
+        float(info['post_max_area_dev_pct']),
+        float(info['post_max_warp_pct']),
+        float(info.get('end_err_deg', 0.0)),
     )
     if rank < best_score:
       best_score = rank

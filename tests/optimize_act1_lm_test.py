@@ -219,18 +219,21 @@ class OptimizeAct1LmTest(absltest.TestCase):
           [-np.sin(ang), 0.0, np.cos(ang)],
       ])
       frames.append(flat3 @ rot.T + np.array([0.1 * k, 0.0, 0.05 * k]))
-    grounded = self.mod.ground_frames_so3(
-        frames, flat3, frames[-1], mode='pca', smooth_passes=10
-    )
-    np.testing.assert_allclose(grounded[0], flat3, atol=1e-9)
-    np.testing.assert_allclose(grounded[-1], frames[-1], atol=1e-9)
-    for k, fr in enumerate(grounded):
-      d01 = np.linalg.norm(fr[1] - fr[0])
-      d02 = np.linalg.norm(fr[2] - fr[0])
-      d12 = np.linalg.norm(fr[2] - fr[1])
-      self.assertAlmostEqual(d01, 1.0, places=9, msg=f'frame {k}')
-      self.assertAlmostEqual(d02, 1.0, places=9, msg=f'frame {k}')
-      self.assertAlmostEqual(d12, np.sqrt(2.0), places=9, msg=f'frame {k}')
+    for mode in ('pca', 'kabsch'):
+      grounded = self.mod.ground_frames_so3(
+          frames, flat3, frames[-1], mode=mode, smooth_passes=10
+      )
+      np.testing.assert_allclose(grounded[0], flat3, atol=1e-9)
+      np.testing.assert_allclose(grounded[-1], frames[-1], atol=1e-9)
+      for k, fr in enumerate(grounded):
+        d01 = np.linalg.norm(fr[1] - fr[0])
+        d02 = np.linalg.norm(fr[2] - fr[0])
+        d12 = np.linalg.norm(fr[2] - fr[1])
+        self.assertAlmostEqual(d01, 1.0, places=9, msg=f'{mode} frame {k}')
+        self.assertAlmostEqual(d02, 1.0, places=9, msg=f'{mode} frame {k}')
+        self.assertAlmostEqual(
+            d12, np.sqrt(2.0), places=9, msg=f'{mode} frame {k}'
+        )
 
   def test_signed_error_and_ranking_catch_wrong_sign_folds(self):
     h_base = np.array([True, True, False])
@@ -303,16 +306,45 @@ class OptimizeAct1LmTest(absltest.TestCase):
     self.assertEqual(int(sd['h_is_base'].sum()), 4)
     self.assertEqual(int((~sd['h_is_base']).sum()), 4)
 
-    for strat in ('rev_unif', 'fwd_unif', 'fwd_nest'):
+    for strat in (
+        'rev_unif',
+        'rev_rad',
+        'rev_cin',
+        'rev_symx',
+        'rev_flap',
+        'rev_ls',
+        'fwd_unif',
+        'fwd_nest',
+        'fwd_mf',
+        'fwd_rad',
+        'fwd_cin',
+        'fwd_symx',
+        'fwd_flap',
+        'fwd_ls',
+        'bidir_unif',
+        'bidir_nest',
+        'bidir_mf',
+        'bidir_symx',
+        'bidir_flap',
+        'bidir_ls',
+    ):
       frames, info = self.mod.solve_act1_lm(
           sd,
           strategy=strat,
+          grounding='kabsch',
           n_steps=16,
           target_k=17,
           max_k=21,
+          nest_spread=0.12,
+          prune_ratio=0.45,
+          retime_power=0.7,
           verbose=False,
       )
       self.assertIn('end_err_deg', info, msg=strat)
+      if strat.startswith('bidir_'):
+        self.assertIn('join_deg', info, msg=strat)
+        self.assertIn('join_rms', info, msg=strat)
+        self.assertLess(info['join_rms'], 0.08, msg=strat)
       self.assertLess(info['max_area_dev_pct'], 3.0, msg=strat)
       self.assertLess(info['max_warp_pct'], 5.0, msg=strat)
       post_a, post_w, _ = self.mod.post_strain_stats(frames, sd)
@@ -320,6 +352,130 @@ class OptimizeAct1LmTest(absltest.TestCase):
       self.assertLess(post_w, 5.0, msg=strat)
       np.testing.assert_allclose(frames[0][:, :2], flat, atol=1e-6)
       np.testing.assert_allclose(frames[-1], pos_base, atol=1e-6)
+
+  def test_lm_solve_guide_ref_pulls_toward_branch_reference(self):
+    flat, edges, faces, bfa = _make_single_crease_sheet()
+    pos_base = self.mod.fold_base_by_bfs(flat, edges, faces, bfa, root_face=0)
+    inp = {
+        'slug': 'unit_sheet',
+        'gridSize': 2,
+        'rootFace': 0,
+        'nV': len(flat),
+        'flat': flat.reshape(-1).tolist(),
+        'edges': edges,
+        'faces': faces,
+        'baseFoldAngles': bfa,
+        'faceLayerRanks': [0, 1],
+        'posBase': pos_base.reshape(-1).tolist(),
+    }
+    sd = self.mod.extract_base_only(inp)
+    # Build a 90-degree folded reference where the right half stands vertically.
+    ref90 = sd['flat3'].copy()
+    for v in (2, 5):
+      ref90[v] = [0.5, flat[v, 1], 0.5]
+    th90, _, _ = self.mod.compute_dihedrals(ref90, sd['hv'], return_jac=False)
+    p_guided, _ = self.mod.lm_solve(
+        sd['flat3'] + 0.05 * (ref90 - sd['flat3']),
+        sd['flat3'],
+        np.zeros(sd['nH'], dtype=np.float64),
+        sd,
+        np.where(sd['h_is_base'], th90, 0.0),
+        np.where(sd['h_is_base'], 1.5, 0.3),
+        w_bar=400.0,
+        w_sign=16.0,
+        gamma_v=0.1,
+        guide_ref=ref90,
+        w_guide=12.0,
+        max_iters=10,
+    )
+    err = float(np.sqrt(np.mean(np.sum((p_guided - ref90) ** 2, axis=1))))
+    self.assertLess(err, 0.05)
+
+  def test_polish_base_frames_isometric_projects_and_bisects(self):
+    flat, edges, faces, bfa = _make_single_crease_sheet()
+    pos_base = self.mod.fold_base_by_bfs(flat, edges, faces, bfa, root_face=0)
+    inp = {
+        'slug': 'unit_sheet',
+        'gridSize': 2,
+        'rootFace': 0,
+        'nV': len(flat),
+        'flat': flat.reshape(-1).tolist(),
+        'edges': edges,
+        'faces': faces,
+        'baseFoldAngles': bfa,
+        'faceLayerRanks': [0, 1],
+        'posBase': pos_base.reshape(-1).tolist(),
+    }
+    sd = self.mod.extract_base_only(inp)
+    # Linear chord halfway between flat and folded shrinks the moving half to 0.
+    coarse = [sd['flat3'].copy(), sd['pos_base'].copy()]
+    bisected = self.mod.polish_base_frames_isometric(
+        coarse, sd, max_k=9, allow_bisect=True
+    )
+    self.assertGreater(len(bisected), len(coarse))
+    np.testing.assert_allclose(bisected[0], sd['flat3'], atol=1e-9)
+    np.testing.assert_allclose(bisected[-1], sd['pos_base'], atol=1e-9)
+    # `allow_bisect=False` keeps exact frame count while projecting interior.
+    no_bisect = self.mod.polish_base_frames_isometric(
+        bisected, sd, max_k=len(bisected), allow_bisect=False
+    )
+    self.assertLen(no_bisect, len(bisected))
+
+    # Pass >=5 frames with a warped detour: `sd=None` prunes it, whereas
+    # strain-guarded `prune_backtracks(..., sd=sd)` rejects the warped chord.
+    mid_90 = sd['flat3'].copy()
+    for v in (2, 5):
+      mid_90[v] = [0.5, flat[v, 1], 0.5]
+    q1 = sd['flat3'] + 0.01 * (mid_90 - sd['flat3'])
+    q2 = mid_90 + 0.02 * (sd['pos_base'] - mid_90)
+    seq_5 = [sd['flat3'], q1, mid_90, q2, sd['pos_base']]
+    _, dropped_unconstrained = self.mod.prune_backtracks(
+        seq_5,
+        max_jump=3,
+        ratio_thresh=0.99,
+        max_chord=2.0,
+        sd=None,
+    )
+    self.assertGreater(dropped_unconstrained, 0)
+    _, dropped_guarded = self.mod.prune_backtracks(
+        seq_5,
+        max_jump=3,
+        ratio_thresh=0.99,
+        max_chord=2.0,
+        sd=sd,
+    )
+    self.assertEqual(dropped_guarded, 0)
+
+    # Strained interior frame is projected onto the isometric manifold, and
+    # bisection respects a tight `max_k` eviction cap.
+    strained_mid = 0.5 * (sd['flat3'] + sd['pos_base'])
+    _, _, ad_before, _, _ = self.mod.frame_strain_stats(strained_mid, sd)
+    self.assertGreater(ad_before, 5.0)
+    projected = self.mod.polish_base_frames_isometric(
+        [sd['flat3'], strained_mid, sd['pos_base']],
+        sd,
+        max_k=3,
+        allow_bisect=False,
+    )
+    self.assertLen(projected, 3)
+    _, _, ad_after, _, _ = self.mod.frame_strain_stats(projected[1], sd)
+    self.assertLess(ad_after, ad_before)
+
+    evicted = self.mod.polish_base_frames_isometric(
+        [sd['flat3'], q1, strained_mid, q2, sd['pos_base']],
+        sd,
+        max_k=5,
+        allow_bisect=True,
+    )
+    self.assertLessEqual(len(evicted), 5)
+
+    # All schedule strategies reach full completion (`1.0` / `0.0`) at
+    # `s = 1.0`, even at maximum `--nest-spread=0.5`.
+    for strat in ('rev_flap', 'fwd_flap', 'rev_ls', 'fwd_ls'):
+      fn = self.mod.make_schedule_fn(strat, nest_spread=0.5)
+      vals = fn(sd, 1.0)[sd['h_is_base']]
+      expected = 0.0 if strat.startswith('rev') else 1.0
+      np.testing.assert_allclose(vals, expected, atol=1e-9, err_msg=strat)
 
   def test_extract_face_layer_ranks_valid_and_rejected(self):
     flat, edges, faces, bfa, fold_ok = _make_cross_vertex_box_pleat(

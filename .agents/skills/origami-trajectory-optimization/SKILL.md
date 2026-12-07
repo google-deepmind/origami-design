@@ -113,11 +113,12 @@ for machine-readable output.
    so bistable box-pleat saddles cross smoothly instead of snapping violently.
 4. **Dihedral tail unfolding (`unfold_tail_exact`)**: Avoids curled front edges
    at `t = 0` (`rem` stuck at `100–145 deg`). Wraps near-`+-pi` hinges via
-   `wrap_pi`, temporarily relaxes `w_bar` (`720 -> 180 -> 90`) on stalled steps
-   and immediately re-projects onto `w_bar = 720`. If a near-flat hinge still
-   stalls (`stall >= 8`, `mean_deg < 35`), applies a bounded `0.72/0.28`
-   Kabsch-aligned nudge toward the flat sheet followed immediately by a bar
-   projection solve (`w_bar = 600`).
+   `wrap_pi`, temporarily relaxes `w_bar` (`520 -> 160 -> 70`) on stalled steps
+   and immediately re-projects onto `w_bar = 560`. If a near-flat hinge still
+   stalls (`(stall >= 7 and mean_d < 45.0)` or `(stall >= 12 and mean_d <
+   65.0)`), applies an escalating Kabsch-aligned nudge toward the flat sheet
+   (`alpha = min(0.75, 0.28 + 0.15 * (n_escapes - 1))`) followed immediately by a
+   two-stage bar projection solve (`w_bar = 280 -> 640`).
 5. **Coupled bar polish, midpoint bisection, and `SO(3)` grounding**: Polishes
    interior frames back onto the isometric bar manifold, bisects chords with
    area/warp drift above tolerance, and runs `C^2`-smooth quaternion `SO(3)`
@@ -134,12 +135,17 @@ for machine-readable output.
 | Symptom / Failure Mode | What to Try First |
 | :--- | :--- |
 | General symmetric box-pleated base (default) | `--strategy rev_unif --grounding pca` (unfolds from pressed base to flat sheet, replays in reverse). |
-| Small flaps intersecting a giant outer kite / diagonal sleeve | `--strategy rev_mf` (minor book folds -> 45 deg ridges -> inner pleats). Add `--head-shift -0.06` to open dense head/hood strips slightly earlier in reverse. |
-| Underside radial rosette / spiky pinwheel tangle | `--strategy rev_nest` (unfolds in nested-ply order `log(1 + delta)` so paper gathers into an accordion Z-pleat). |
-| Early book-fold snap or late flaring rebound ("fighting back") | `--strategy fwd_nest --grounding left_half` (forward collapse anchored cleanly to the left half-sheet). |
-| Curled or lifted edge at `t = 0.02` (reverse stalled at `> 5 deg`) | Verify `rem_deg < 1.0` from `unfold_tail_exact`; switch from `rev_mf` to `rev_unif` with `--grounding left_half` if a minor margin stays locked. |
-| 200-step velocity spike `>= 4.5x` or alternating jitter frame | Enable `--prune-ratio 0.45..0.60` and `--retime-power 0.75`. |
-| Dense mesh file size (`nV > 2000`) | Cap `--max-k` to `55–75` (about `1.0–1.5 MB` per `schedule.json`) instead of `131` while checking `a200` stays small. |
+| Ugly/asymmetric `1%–30%` first steps (corner crumple, frozen dome, fold-then-unfold rebound from `unfold_tail_exact`) **while keeping low late intersections** | **`--strategy bidir_<base>`** (e.g., `bidir_unif`, `bidir_mf`, `bidir_nest`, `bidir_symx`, `bidir_flap`, `bidir_ls`): unfolds `rev_<base>` only to an open ply-ordered midpoint (`mean_deg <= 58 deg`, completely bypassing `unfold_tail_exact`), then runs crisp forward LM continuation from `flat3` into that exact midpoint with smooth rotation-invariant Kabsch branch guidance (`guide_ref`, `w_guide`). |
+| Small flaps intersecting a giant outer kite / diagonal sleeve | `--strategy rev_mf` or `bidir_mf` (minor book folds -> 45 deg ridges -> inner pleats). Add `--head-shift -0.06` to open dense head/hood strips slightly earlier in reverse. |
+| Underside radial rosette / spiky pinwheel tangle | `--strategy rev_nest` or `bidir_nest` (nested-ply order `log(1 + delta)` so paper gathers into an accordion Z-pleat). |
+| Central level shifters (`reserved` corner pockets) folding messy or asymmetrically | `--strategy bidir_ls` or `bidir_unif` (folds central level-shifter pockets & parallel pleats cleanly from `1%` onward with low deep intersections). |
+| Long tubular / rounded body or tail staying curled too long | `--strategy bidir_symx` (`--nest-spread 0.20`) so the spine book-folds flat and lateral twins collapse crisply instead of rolling into a U-tube. |
+| Flaps colliding before main rivers close | `--strategy bidir_flap` or `rev_flap` (collapses intra-flap creases from `faces_bp:region` ahead of river book folds). |
+| Early book-fold snap or late flaring rebound ("fighting back") | `--strategy fwd_nest` or `--strategy fwd_rad` with `--grounding kabsch` (smooth Kabsch grounding without `pca` 90° tube-roll flips or `left_half` tilts; tune `--nest-spread 0.06..0.22`). |
+| Bilateral twin-figure sheet (`--remove-central-crease`) | `--strategy bidir_nest --grounding pca --nest-spread 0.24` (or `fwd_rad` / `bidir_symx`) so both outer halves lift symmetrically without ribbon-and-reopen rebounds. |
+| Curled or lifted edge at `t = 0.02` (reverse stalled at `> 5 deg`) | Switch to `bidir_<base>` (eliminates `unfold_tail_exact`), or verify `rem_deg < 1.0` and check for missing corner-pocket level-shifter creases in `edges_bp:baseFoldAngle` (`edges_bp:shaping` must be `false` on `+-180 deg` level-shifter edges). |
+| 200-step velocity spike `>= 4.5x` or alternating jitter frame | Enable `--prune-ratio 0.45..0.60` and `--retime-power 0.70..0.75`. |
+| Dense mesh file size (`nV > 2000`) | Tune `--max-k` (`65–115`) to balance late angular resolution (preventing `95%` stacked-ply chord spikes) with compact `schedule.json` size. |
 
 > **Do NOT use dense pairwise repulsion blocks (`J_c^T J_c`) inside `spsolve`:**
 > dense edge-triangle barrier blocks destroy matrix sparsity (`20x+` slower)
@@ -181,7 +187,7 @@ thresholds, and `schedule.json` fields live in
 | `M4` | Crease Inextensibility | `<= 12.0%` (`lw-p95`), `0.00g` seam | Insufficient bar weight or unpolished chord interpolation. Apply coupled bar polish and bisect frames with `max_step > 0.048`. |
 | `M5` | Layer-Aware Piercings | `<= 10.0%` (`Stage 2`), minimized (`Act I`) | Also track deep strict-interior hits (`epsPly = 1e-2`) from **both top (`+40 deg`) and underside (`-38 deg`) views**! Tune hinge-ordering (`rev_mf`, `rev_nest`, `fwd_nest`). |
 | `M6` | Compression Monotonicity | `<= 2.0%` $R_g$ rebound (`t <= 0.825`) | Measuring axis-aligned bounding-box volume (rotations look like expansions) or firing wing/hood/plume fan-out before Act IV (`t < 0.80`). |
-| `M7` | Table Accordion Height | Median `0.45g–6.5g`, peak `<= 6.5g` | Dead-flat `0g` pancake projection or steep vertical folding. Use `pca` or `left_half` `SO(3)` grounding. |
+| `M7` | Table Accordion Height | Median `0.45g–6.5g`, peak `<= 6.5g` | Dead-flat `0g` pancake projection or steep vertical folding. Use `pca`, `left_half`, or `kabsch` `SO(3)` grounding. |
 | `M8` | Temporal Smoothness | `<= 3.0x` spike, `<= 14%` idle | Bistable `A -> B -> A` frame bounces or dead phase gaps. Run `prune_backtracks` + `smooth_retime` in Act I and `s2TimeMap` in Stage 2. |
 
 <!-- enableFinding(LINE_OVER_80) -->

@@ -54,6 +54,7 @@ _MODELS_WITH_BASE_FOLD_ANGLE = frozenset({
 })
 
 _MODELS_WITH_UNMODIFIED_BASE_TOPOLOGY = frozenset({
+    'bounding-red-kangaroo',
     'boxer-crab',
     'bull-moose',
     'castor-and-pollux',
@@ -62,6 +63,7 @@ _MODELS_WITH_UNMODIFIED_BASE_TOPOLOGY = frozenset({
     'golden-eagle',
     'indian-peacock',
     'king-cobra',
+    'southern-white-rhino',
     'spinosaurus',
     'triceratops',
     'winged-pegasus',
