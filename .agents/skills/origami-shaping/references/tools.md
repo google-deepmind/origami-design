@@ -1,6 +1,6 @@
 # Shaping Actuator Toolbox Reference
 
-All 21 tools returned by `bp.list_shaping_tools()` can be called via
+All 22 tools returned by `bp.list_shaping_tools()` can be called via
 `bp.apply_shaping_tool(state, name, arguments)`,
 `bp.apply_shaping_tools(state, calls)`, `bp-pipeline actuate`, or as keyword
 functions on `bp_pipeline.shaping.toolbox`.
@@ -271,3 +271,22 @@ and no fidelity term).
   `open_flap` for `'armor'` (smaller values open the flap wider).
 - `verify_fold: bool = True` — Require clean 3D folding
   (`vertex_error <= MAX_RENDERABLE_VERTEX_ERROR`, `1.0%`).
+
+### `inflate_river`
+
+Inflates a diagonal-free, pose-free straight (horizontal or vertical)
+full-width box-pleated river band into a closed 4-wall hollow 3D barrel of
+cross-sectional depth `thickness` without altering either bounding hinge line.
+Interior accordion seams are automatically selected with mirror symmetry and
+soft-erased (`0.001` deg) so solved-base Maekawa parity remains intact for
+Act-I collapse.
+
+- `element_name: str` — Target `ShapingRiver` (horizontal or vertical band).
+- `thickness: float = 0.7` — Total 3D barrel thickness in grid units (used by
+  preset shapes; ignored when `shape` supplies explicit waypoints).
+- `shape: str | list[list[float]] = 'rounded'` — `'rounded'` (smooth arch),
+  `'box'` (flat-topped plateau), `'diamond'` (peaked ridge), or custom
+  `[[pos, thickness], ...]` waypoints with `pos` from `0.0` to `1.0` and zero
+  thickness at both ends.
+- `side: str = 'top'` — `'top'` or `'bottom'` paper face inflating outward.
+- `verify_fold: bool = True` — Require clean 3D folding via `verify_3d_fold`.

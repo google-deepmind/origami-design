@@ -1,0 +1,158 @@
+{
+  "name": "African Elephant",
+  "category": "animals",
+  "complexity": 3,
+  "color_top": [
+    86,
+    92,
+    99
+  ],
+  "color_bottom": [
+    245,
+    235,
+    212
+  ],
+  "root": "body",
+  "children": [
+    {
+      "name": "body",
+      "start": "hips",
+      "end": "shoulders",
+      "length": 5,
+      "width": 2,
+      "azimuth_angle": 0.0,
+      "elevation_angle": 0.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "neck",
+      "start": "shoulders",
+      "end": "crown",
+      "length": 2,
+      "width": 2,
+      "azimuth_angle": 0.0,
+      "elevation_angle": 0.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "trunk_0",
+      "start": "crown",
+      "end": "trunk_j1",
+      "length": 2,
+      "width": 2,
+      "azimuth_angle": 0.0,
+      "elevation_angle": -45.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "trunk_1",
+      "start": "trunk_j1",
+      "end": "trunk_j2",
+      "length": 2,
+      "width": 2,
+      "azimuth_angle": 0.0,
+      "elevation_angle": -27.5,
+      "shaping_flap": false
+    },
+    {
+      "name": "trunk_2",
+      "start": "trunk_j2",
+      "end": "trunk_end",
+      "length": 2,
+      "width": 2,
+      "azimuth_angle": 0.0,
+      "elevation_angle": -10.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "tusk_l",
+      "start": "crown",
+      "end": "tusk_l_tip",
+      "length": 3,
+      "width": 1,
+      "azimuth_angle": 28.0,
+      "elevation_angle": -18.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "tusk_r",
+      "start": "crown",
+      "end": "tusk_r_tip",
+      "length": 3,
+      "width": 1,
+      "azimuth_angle": -28.0,
+      "elevation_angle": -18.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "ear_l",
+      "start": "crown",
+      "end": "ear_l_tip",
+      "length": 4,
+      "width": 2,
+      "azimuth_angle": 95.0,
+      "elevation_angle": 12.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "ear_r",
+      "start": "crown",
+      "end": "ear_r_tip",
+      "length": 4,
+      "width": 2,
+      "azimuth_angle": -95.0,
+      "elevation_angle": 12.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "front_leg_l",
+      "start": "shoulders",
+      "end": "front_foot_l",
+      "length": 5,
+      "width": 1,
+      "azimuth_angle": 82.0,
+      "elevation_angle": -72.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "front_leg_r",
+      "start": "shoulders",
+      "end": "front_foot_r",
+      "length": 5,
+      "width": 1,
+      "azimuth_angle": -82.0,
+      "elevation_angle": -72.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "hind_leg_l",
+      "start": "hips",
+      "end": "rear_foot_l",
+      "length": 5,
+      "width": 1,
+      "azimuth_angle": 108.0,
+      "elevation_angle": -72.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "hind_leg_r",
+      "start": "hips",
+      "end": "rear_foot_r",
+      "length": 5,
+      "width": 1,
+      "azimuth_angle": -108.0,
+      "elevation_angle": -72.0,
+      "shaping_flap": false
+    },
+    {
+      "name": "tail",
+      "start": "hips",
+      "end": "tail_tip",
+      "length": 3,
+      "width": 2,
+      "azimuth_angle": 180.0,
+      "elevation_angle": -40.0,
+      "shaping_flap": false
+    }
+  ]
+}

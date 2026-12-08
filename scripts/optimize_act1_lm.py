@@ -343,6 +343,21 @@ SHOWCASE_PRESETS: dict[str, dict[str, Any]] = {
             'Press Rhino Base Flat',
         ),
     },
+    'african-elephant': {
+        'strategy': 'rev_unif',
+        'grounding': 'pca',
+        'max_k': 131,
+        'head_shift': 0.0,
+        'prune_ratio': 0.55,
+        'retime_power': 0.75,
+        'max_end_err_deg': 15.0,
+        'labels': (
+            'Arch Broad Elephant Sheet',
+            'Gather Torso & Trunk Pleats',
+            'Close Leg & Ear Flaps',
+            'Press Elephant Base Flat',
+        ),
+    },
 }
 
 DEFAULT_ACT1_LABELS = (

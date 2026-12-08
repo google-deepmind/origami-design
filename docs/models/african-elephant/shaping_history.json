@@ -1,0 +1,186 @@
+[
+  {
+    "tool": "apply_symmetric",
+    "arguments": {
+      "tool": "simple_fold",
+      "element_name": "tusk_l",
+      "partner_name": "tusk_r",
+      "left_arguments": {
+        "narrow": true,
+        "verify_fold": false
+      },
+      "right_arguments": {
+        "narrow": true,
+        "verify_fold": false
+      }
+    },
+    "ok": true,
+    "message": "apply_symmetric ok (+70 creases). Symmetric simple_fold(tusk_l, tusk_r), symmetry 1.00.",
+    "num_creases": 477
+  },
+  {
+    "tool": "tree_edit",
+    "arguments": {
+      "subdivisions": {
+        "ear_l": [
+          2,
+          2
+        ],
+        "ear_r": [
+          2,
+          2
+        ],
+        "front_leg_l": [
+          1,
+          2,
+          2
+        ],
+        "front_leg_r": [
+          1,
+          2,
+          2
+        ],
+        "hind_leg_l": [
+          1,
+          2,
+          2
+        ],
+        "hind_leg_r": [
+          1,
+          2,
+          2
+        ]
+      },
+      "azimuths": {
+        "tusk_l": 36.0,
+        "tusk_r": -36.0,
+        "ear_l_0": 92.0,
+        "ear_l_1": 124.0,
+        "ear_r_0": -92.0,
+        "ear_r_1": -124.0,
+        "front_leg_l_0": 35.0,
+        "front_leg_l_1": 22.0,
+        "front_leg_l_2": 158.0,
+        "front_leg_r_0": -35.0,
+        "front_leg_r_1": -22.0,
+        "front_leg_r_2": -158.0,
+        "hind_leg_l_0": 85.0,
+        "hind_leg_l_1": 35.0,
+        "hind_leg_l_2": 145.0,
+        "hind_leg_r_0": -85.0,
+        "hind_leg_r_1": -35.0,
+        "hind_leg_r_2": -145.0
+      },
+      "elevations": {
+        "trunk_0": -48.0,
+        "trunk_1": -85.0,
+        "trunk_2": -85.0,
+        "tusk_l": 46.0,
+        "tusk_r": 46.0,
+        "ear_l_0": 20.0,
+        "ear_l_1": -30.0,
+        "ear_r_0": 20.0,
+        "ear_r_1": -30.0,
+        "front_leg_l_0": -75.0,
+        "front_leg_l_1": -68.0,
+        "front_leg_l_2": -80.0,
+        "front_leg_r_0": -75.0,
+        "front_leg_r_1": -68.0,
+        "front_leg_r_2": -80.0,
+        "hind_leg_l_0": -40.0,
+        "hind_leg_l_1": -68.0,
+        "hind_leg_l_2": -82.0,
+        "hind_leg_r_0": -40.0,
+        "hind_leg_r_1": -68.0,
+        "hind_leg_r_2": -82.0,
+        "tail": -74.0
+      },
+      "verify_fold": false
+    },
+    "ok": true,
+    "message": "tree_edit ok (+542 creases). tree_edit: shaped 22 stick(s), +542 creases.",
+    "num_creases": 1019
+  },
+  {
+    "tool": "narrow_central_flap",
+    "arguments": {
+      "element_name": "tail",
+      "tip_width": 0.18,
+      "verify_fold": false
+    },
+    "ok": true,
+    "message": "narrow_central_flap ok (+32 creases). tail: tapered (valley) width 2.00->0.36g, +32 creases.",
+    "num_creases": 1051
+  },
+  {
+    "tool": "narrow_central_flap",
+    "arguments": {
+      "element_name": "trunk_1",
+      "tip_width": 0.16,
+      "verify_fold": false
+    },
+    "ok": true,
+    "message": "narrow_central_flap ok (+48 creases). trunk_1: tapered (valley) width 2.00->0.32g, +48 creases.",
+    "num_creases": 1099
+  },
+  {
+    "tool": "tree_edit",
+    "arguments": {
+      "elevations": {
+        "trunk_2": 16.0
+      },
+      "only_edited": true,
+      "verify_fold": false
+    },
+    "ok": true,
+    "message": "tree_edit ok (+56 creases). tree_edit: shaped 1 stick(s), +56 creases.",
+    "num_creases": 1155
+  },
+  {
+    "tool": "inflate_river",
+    "arguments": {
+      "element_name": "body",
+      "shape": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.1,
+          0.9
+        ],
+        [
+          0.22,
+          1.7
+        ],
+        [
+          0.36,
+          1.58
+        ],
+        [
+          0.56,
+          1.58
+        ],
+        [
+          0.7,
+          1.84
+        ],
+        [
+          0.8,
+          1.74
+        ],
+        [
+          0.9,
+          0.88
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ]
+    },
+    "ok": true,
+    "message": "inflate_river ok (+735 creases). body: 4-wall barrel y=[5.10, 9.90]g, thickness=1.84g (8 seams), strain 0.000%.",
+    "num_creases": 1890
+  }
+]

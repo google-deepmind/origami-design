@@ -45,6 +45,7 @@ from . import geometric_simple_fold as geometric_simple_fold_lib
 from . import heuristics
 from . import heuristics_3d
 from . import heuristics_utils
+from . import inflate_river as inflate_river_lib
 from . import paper_layout as paper_layout_lib
 from . import relief
 from . import shaping_elements
@@ -105,6 +106,7 @@ TOOL_NAMES: tuple[str, ...] = (
     'tree_edit',
     'level_shifter',
     'shape_flap_template',
+    'inflate_river',
 )
 
 
@@ -2677,6 +2679,7 @@ def _apply_symmetric_outcome(
       'radial_fan',
       'spread_fork',
       'shape_flap_template',
+      'inflate_river',
   ):
     raise ValueError(
         f'apply_symmetric does not wrap global/multi-element tool {inner!r}.'
@@ -3516,6 +3519,9 @@ def shape_flap_template(
   ).state
 
 
+inflate_river = inflate_river_lib.inflate_river
+
+
 # ------------------------------------------------------------------------------
 # Declarative registry, safe JSON dispatch, and non-mutating element probing.
 # ------------------------------------------------------------------------------
@@ -3542,6 +3548,7 @@ _TOOL_OUTCOMES: dict[str, Callable[..., state_lib.ToolOutcome]] = {
     'tree_edit': _tree_edit_outcome,
     'level_shifter': _level_shifter_outcome,
     'shape_flap_template': _shape_flap_template_outcome,
+    'inflate_river': inflate_river_lib.inflate_river_outcome,
 }
 
 
@@ -3752,6 +3759,13 @@ def probe(
       if elem.width >= 2:
         tools_ok.append('inscribed_flap')
       tools_ok.append('open_flap')
+      try:
+        inflate_river_lib.find_clean_river_band(
+            state.pattern, elem, grid_size=state.solving_grid_size
+        )
+        tools_ok.append('inflate_river')
+      except ValueError:
+        pass
     if name in template_sf_names:
       tools_ok.append('shape_flap_template')
     info['available_tools'] = tools_ok

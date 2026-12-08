@@ -37,6 +37,7 @@ _CATALOG = json.loads(
 _PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 
 _MODELS_WITH_BASE_FOLD_ANGLE = frozenset({
+    'african-elephant',
     'bounding-red-kangaroo',
     'boxer-crab',
     'bull-moose',
@@ -54,6 +55,7 @@ _MODELS_WITH_BASE_FOLD_ANGLE = frozenset({
 })
 
 _MODELS_WITH_UNMODIFIED_BASE_TOPOLOGY = frozenset({
+    'african-elephant',
     'bounding-red-kangaroo',
     'boxer-crab',
     'bull-moose',

@@ -272,11 +272,120 @@ class PoseConfigAndPlanTest(parameterized.TestCase):
     ])
     aug_tree = stick_figure_lib.StickFigure.from_dict(tree_dict)
     plans = {p.name: p for p in recipes.pose_plan(state.replace(tree=aug_tree))}
+    self.assertEqual(plans['tail_base'].role, recipes.ROLE_RIVER)
+    self.assertNotIn('inflate_river', plans['tail_base'].recommended_tools)
     self.assertEqual(plans['tail_stinger'].role, recipes.ROLE_TIP_DOWN)
     self.assertEqual(plans['claw_left'].role, recipes.ROLE_WIDE_TIP)
     self.assertEqual(plans['dorsal_plate'].role, recipes.ROLE_SKIP)
     self.assertEqual(
         plans['dorsal_plate'].recommended_tools, ('shape_flap_template',)
+    )
+
+    # `pose_plan` recommends `inflate_river` only on rivers with a clean band.
+    two_river_sf = bp.StickFigure.from_dict({
+        'name': 'two_river_plan_fixture',
+        'category': 'animals',
+        'complexity': 1,
+        'root': 'pelvis',
+        'children': [
+            {
+                'name': 'pelvis',
+                'start': 'hips',
+                'end': 'chest',
+                'length': 2,
+                'width': 1,
+                'azimuth_angle': 0.0,
+                'elevation_angle': 0.0,
+                'shaping_flap': False,
+            },
+            {
+                'name': 'chest_river',
+                'start': 'chest',
+                'end': 'neck',
+                'length': 2,
+                'width': 1,
+                'azimuth_angle': 0.0,
+                'elevation_angle': 0.0,
+                'shaping_flap': False,
+            },
+            {
+                'name': 'leg_l',
+                'start': 'hips',
+                'end': 'foot_l',
+                'length': 2,
+                'width': 1,
+                'azimuth_angle': 90.0,
+                'elevation_angle': -60.0,
+                'shaping_flap': False,
+            },
+            {
+                'name': 'leg_r',
+                'start': 'hips',
+                'end': 'foot_r',
+                'length': 2,
+                'width': 1,
+                'azimuth_angle': -90.0,
+                'elevation_angle': -60.0,
+                'shaping_flap': False,
+            },
+            {
+                'name': 'arm_l',
+                'start': 'chest',
+                'end': 'hand_l',
+                'length': 2,
+                'width': 1,
+                'azimuth_angle': 90.0,
+                'elevation_angle': -20.0,
+                'shaping_flap': False,
+            },
+            {
+                'name': 'arm_r',
+                'start': 'chest',
+                'end': 'hand_r',
+                'length': 2,
+                'width': 1,
+                'azimuth_angle': -90.0,
+                'elevation_angle': -20.0,
+                'shaping_flap': False,
+            },
+            {
+                'name': 'ear_l',
+                'start': 'neck',
+                'end': 'ear_tip_l',
+                'length': 2,
+                'width': 1,
+                'azimuth_angle': 90.0,
+                'elevation_angle': 30.0,
+                'shaping_flap': False,
+            },
+            {
+                'name': 'ear_r',
+                'start': 'neck',
+                'end': 'ear_tip_r',
+                'length': 2,
+                'width': 1,
+                'azimuth_angle': -90.0,
+                'elevation_angle': 30.0,
+                'shaping_flap': False,
+            },
+        ],
+    })
+    two_river_state = toolbox.ShapingState.from_solved(
+        _solve_fixture(two_river_sf)
+    )
+    river_plans_before = {
+        p.name: p for p in recipes.pose_plan(two_river_state)
+    }
+    self.assertEqual(river_plans_before['chest_river'].role, recipes.ROLE_RIVER)
+    self.assertIn(
+        'inflate_river', river_plans_before['chest_river'].recommended_tools
+    )
+    inflated_state = toolbox.inflate_river(
+        two_river_state, element_name='chest_river'
+    )
+    river_plans_after = {p.name: p for p in recipes.pose_plan(inflated_state)}
+    self.assertNotIn(
+        'inflate_river', river_plans_after['chest_river'].recommended_tools
     )
 
     # `figure_pose` excludes `shaping_flap` sticks from `rotation_3d` targets.

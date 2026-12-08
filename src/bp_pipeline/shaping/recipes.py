@@ -40,6 +40,7 @@ from ..stick_figures import angle_utils
 from ..stick_figures import stick_figure as stick_figure_lib
 from . import fidelity
 from . import heuristics
+from . import inflate_river as inflate_river_lib
 from . import paper_layout as paper_layout_lib
 from . import pose_alignment
 from . import shaping_elements
@@ -175,6 +176,14 @@ def pose_plan(state: state_lib.ShapingState) -> list[ElementPlan]:
         base_tools.append('inscribed_flap')
       if partner is None and spans_axis:
         base_tools.append('fold_spine')
+      if isinstance(elem, shaping_elements.ShapingRiver):
+        try:
+          inflate_river_lib.find_clean_river_band(
+              state.pattern, elem, grid_size=state.solving_grid_size
+          )
+          base_tools.append('inflate_river')
+        except ValueError:
+          pass
       tools = tuple(base_tools)
     elif is_leaf and stick.width >= 2.0:
       role = ROLE_WIDE_TIP

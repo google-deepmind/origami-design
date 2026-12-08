@@ -274,6 +274,17 @@ TOOL_CATALOG = [
             {'key': 'template', 'type': 'select', 'label': 'Template', 'default': 'taper', 'options': ['taper', 'point', 'diamond', 'split_tip']},
         ],
     },
+    {
+        'name': 'inflate_river',
+        'label': 'Inflate River (3D Hollow Body)',
+        'group': 'Sculpt & Detail',
+        'params': [
+            {'key': 'element_name', 'type': 'element', 'label': 'River'},
+            {'key': 'thickness', 'type': 'number', 'label': 'Thickness (g)', 'default': 0.7, 'min': 0.2, 'max': 1.7, 'step': 0.1},
+            {'key': 'shape', 'type': 'select', 'label': 'Shape', 'default': 'rounded', 'options': ['rounded', 'box', 'diamond']},
+            {'key': 'side', 'type': 'select', 'label': 'Side', 'default': 'top', 'options': ['top', 'bottom']},
+        ],
+    },
 ]
 
 

@@ -247,5 +247,24 @@
       "azimuth": 46,
       "elevation": 18
     }
+  },
+  {
+    "slug": "african-elephant",
+    "title": "African Elephant",
+    "subtitle": "Loxodonta africana",
+    "summary": "African elephant sculpted on a 28×28 box-pleated grid combining 3D limb posing with a closed 4-wall inflated 3D barrel torso (inflate_river) featuring rounded shoulders, a level mid-back saddle, long curved trunk, twin tusks, flared ears, and four standing legs.",
+    "techniques": [
+      "4-Wall 3D Barrel Torso (inflate_river)",
+      "3D Spherical Pose Articulation",
+      "Soft-Erased Accordion Seams",
+      "100% Bilateral Mirror Symmetry"
+    ],
+    "pipeline_args": [],
+    "colorTop": "#565C63",
+    "colorBottom": "#F5EBD4",
+    "camera": {
+      "azimuth": 38,
+      "elevation": 18
+    }
   }
 ]

@@ -36,8 +36,9 @@ Precomputed showcase models; each opens in the studio.
 > had a single missing corner face — 1 vertex, 2 border edges, 0.41% of the
 > sheet — patched to close a 0.001-unit border gap in its source crease
 > pattern.) Models shipping `shaping_history.json` next to `stick_figure.json`
-> (`castor-and-pollux` and `spinosaurus`) record any extra CLI flags under
-> `pipeline_args` in [`docs/models/catalog.json`](docs/models/catalog.json) so
+> (`castor-and-pollux`, `spinosaurus`, and `african-elephant`) record any extra
+> CLI flags under `pipeline_args` in
+> [`docs/models/catalog.json`](docs/models/catalog.json) so
 > `bp-pipeline stick_figure.json -o out/ <pipeline_args>` followed by
 > `bp-pipeline actuate out/ --reset --calls shaping_history.json` reproduces
 > `shaped_3d.fold`. Fresh designs written by `bp-pipeline FIGURE -o out/`
@@ -48,7 +49,7 @@ Precomputed showcase models; each opens in the studio.
 | [![Golden Eagle](docs/models/golden-eagle/preview.png)<br>Golden Eagle](https://google-deepmind.github.io/origami-design/?model=golden-eagle) | [![Winged Pegasus](docs/models/winged-pegasus/preview.png)<br>Winged Pegasus](https://google-deepmind.github.io/origami-design/?model=winged-pegasus) | [![Triceratops](docs/models/triceratops/preview.png)<br>Triceratops](https://google-deepmind.github.io/origami-design/?model=triceratops) | [![Western Dragon](docs/models/wyrmlord-dragon/preview.png)<br>Western Dragon](https://google-deepmind.github.io/origami-design/?model=wyrmlord-dragon) | [![King Cobra](docs/models/king-cobra/preview.png)<br>King Cobra](https://google-deepmind.github.io/origami-design/?model=king-cobra) |
 | :---: | :---: | :---: | :---: | :---: |
 | [![Emperor Scorpion](docs/models/emperor-scorpion/preview.png)<br>Emperor Scorpion](https://google-deepmind.github.io/origami-design/?model=emperor-scorpion) | [![Boxer Crab](docs/models/boxer-crab/preview.png)<br>Boxer Crab](https://google-deepmind.github.io/origami-design/?model=boxer-crab) | [![Bull Moose](docs/models/bull-moose/preview.png)<br>Bull Moose](https://google-deepmind.github.io/origami-design/?model=bull-moose) | [![Indian Peacock](docs/models/indian-peacock/preview.png)<br>Indian Peacock](https://google-deepmind.github.io/origami-design/?model=indian-peacock) | [![Crested Hoopoe](docs/models/crested-hoopoe/preview.png)<br>Crested Hoopoe](https://google-deepmind.github.io/origami-design/?model=crested-hoopoe) |
-| [![Castor and Pollux](docs/models/castor-and-pollux/preview.png)<br>Castor and Pollux](https://google-deepmind.github.io/origami-design/?model=castor-and-pollux) | [![Spinosaurus](docs/models/spinosaurus/preview.png)<br>Spinosaurus](https://google-deepmind.github.io/origami-design/?model=spinosaurus) | [![Bounding Red Kangaroo](docs/models/bounding-red-kangaroo/preview.png)<br>Bounding Red Kangaroo](https://google-deepmind.github.io/origami-design/?model=bounding-red-kangaroo) | [![Southern White Rhinoceros](docs/models/southern-white-rhino/preview.png)<br>Southern White Rhinoceros](https://google-deepmind.github.io/origami-design/?model=southern-white-rhino) | |
+| [![Castor and Pollux](docs/models/castor-and-pollux/preview.png)<br>Castor and Pollux](https://google-deepmind.github.io/origami-design/?model=castor-and-pollux) | [![Spinosaurus](docs/models/spinosaurus/preview.png)<br>Spinosaurus](https://google-deepmind.github.io/origami-design/?model=spinosaurus) | [![Bounding Red Kangaroo](docs/models/bounding-red-kangaroo/preview.png)<br>Bounding Red Kangaroo](https://google-deepmind.github.io/origami-design/?model=bounding-red-kangaroo) | [![Southern White Rhinoceros](docs/models/southern-white-rhino/preview.png)<br>Southern White Rhinoceros](https://google-deepmind.github.io/origami-design/?model=southern-white-rhino) | [![African Elephant](docs/models/african-elephant/preview.png)<br>African Elephant](https://google-deepmind.github.io/origami-design/?model=african-elephant) |
 
 <!-- enableFinding(LINE_OVER_80) -->
 
@@ -111,10 +112,11 @@ patterns (`CreasePattern`) and shaded 3D shaped models:
         [Flat-Folder](https://github.com/origamimagiro/flat-folder) software.
 6.  **3D Origami Shaping, Pose Recipes & Bundled Agent Design Skills**:
     -   3D geometric simple-fold and river-bend shaping (`bp.shape()`),
-        closed-loop automatic posing (`bp.pose()`, `bp.PoseConfig`), a 21-tool
+        closed-loop automatic posing (`bp.pose()`, `bp.PoseConfig`), a 22-tool
         stateful shaping toolbox (`bp.ShapingState`, `bp.apply_shaping_tool()`,
         `bp.list_shaping_tools()`, including width-2 sacrificial-pocket
-        `level_shifter` and `shape_flap_template`), quantitative pose fidelity
+        `level_shifter`, `shape_flap_template`, and 3D barrel `inflate_river`),
+        quantitative pose fidelity
         scoring (`bp.evaluate_fidelity()`), dihedral hinge-mesh folding
         (`bp.build_folded_mesh_3d()`), and portable AI agent skills under
         `.agents/`.
@@ -287,7 +289,7 @@ working inside a repository checkout:
     Reference for `bp.prepare`, `bp.pack`, `bp.solve_best`,
     `bp.solve_sweep`, `bp.fold`, and export formats.
 -   [`.agents/skills/origami-shaping/SKILL.md`](.agents/skills/origami-shaping/SKILL.md): Guide
-    to automatic posing (`bp.pose`), the 21-tool shaping toolbox
+    to automatic posing (`bp.pose`), the 22-tool shaping toolbox
     (`bp.apply_shaping_tool`), one-shot shaping (`bp.shape`), and 3D limb
     subdivision (with `references/tools.md` and `references/pose.md`).
 -   [`.agents/skills/origami-critique/SKILL.md`](.agents/skills/origami-critique/SKILL.md):

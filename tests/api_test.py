@@ -594,7 +594,7 @@ class ApiTest(parameterized.TestCase):
 
   def test_shaping_toolbox_and_pose_public_api(self):
     tools = bp.list_shaping_tools()
-    self.assertLen(tools, 21)
+    self.assertLen(tools, 22)
     for name in (
         'simple_fold',
         'crimp_fold',
@@ -610,6 +610,7 @@ class ApiTest(parameterized.TestCase):
         'tree_edit',
         'level_shifter',
         'shape_flap_template',
+        'inflate_river',
     ):
       self.assertIn(name, tools)
     self.assertIn('auto', bp.PoseMode.__args__)
